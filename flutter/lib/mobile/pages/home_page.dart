@@ -4,6 +4,7 @@ import 'package:flutter_hbb/mobile/pages/settings_page.dart';
 import 'package:flutter_hbb/web/settings_page.dart';
 import 'package:get/get.dart';
 import '../../common.dart';
+import '../../common/widgets/beacon_home.dart';
 import '../../common/widgets/chat_page.dart';
 import '../../models/platform_model.dart';
 import '../../models/state_model.dart';
@@ -76,6 +77,8 @@ class HomePageState extends State<HomePage> {
           // backgroundColor: MyTheme.grayBg,
           appBar: AppBar(
             centerTitle: true,
+            backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+            foregroundColor: Theme.of(context).colorScheme.onSurface,
             title: appTitle(),
             actions: _pages.elementAt(_selectedIndex).appBarActions,
           ),
@@ -87,7 +90,7 @@ class HomePageState extends State<HomePage> {
                 .toList(),
             currentIndex: _selectedIndex,
             type: BottomNavigationBarType.fixed,
-            selectedItemColor: MyTheme.accent, //
+            selectedItemColor: beaconBlue,
             unselectedItemColor: MyTheme.darkGray,
             onTap: (index) => setState(() {
               // close chat overlay when go chat page
@@ -150,7 +153,7 @@ class HomePageState extends State<HomePage> {
         ],
       );
     }
-    return Text(bind.mainGetAppNameSync());
+    return BeaconWordmark(appDisplayName, size: 30);
   }
 }
 
@@ -162,14 +165,43 @@ class WebHomePage extends StatelessWidget {
   Widget build(BuildContext context) {
     stateGlobal.isInMainPage = true;
     handleUnilink(context);
+    final wide = MediaQuery.sizeOf(context).width >= 760;
+    final theme = Theme.of(context);
     return Scaffold(
-      // backgroundColor: MyTheme.grayBg,
-      appBar: AppBar(
-        centerTitle: true,
-        title: Text("${bind.mainGetAppNameSync()} (Preview)"),
-        actions: connectionPage.appBarActions,
+      appBar: wide
+          ? null
+          : AppBar(
+              centerTitle: true,
+              backgroundColor: theme.scaffoldBackgroundColor,
+              foregroundColor: theme.colorScheme.onSurface,
+              title: BeaconWordmark(appDisplayName, size: 30),
+              actions: connectionPage.appBarActions,
+            ),
+      body: SafeArea(
+        child: Row(children: [
+          if (wide) ...[
+            Container(
+              width: beaconSidebarWidth(context),
+              color: const Color(0xFFF6F4F2),
+              child: Column(children: [
+                Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: BeaconWordmark(appDisplayName),
+                ),
+                const Expanded(
+                    child: Align(
+                        alignment: Alignment.bottomLeft, child: BeaconCoast())),
+                const Divider(height: 1),
+                Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: connectionPage.appBarActions),
+              ]),
+            ),
+            const VerticalDivider(width: 1),
+          ],
+          Expanded(child: connectionPage),
+        ]),
       ),
-      body: connectionPage,
     );
   }
 

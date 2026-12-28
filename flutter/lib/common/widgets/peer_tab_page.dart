@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/address_book.dart';
+import 'package:flutter_hbb/common/widgets/beacon_home.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/my_group.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
@@ -188,16 +189,21 @@ class _PeerTabPageState extends State<PeerTabPage>
   Widget _createSwitchBar(BuildContext context) {
     final model = Provider.of<PeerTabModel>(context);
     var counter = -1;
+    final useLabels = MediaQuery.sizeOf(context).width >= 760;
     final peerTabs = ReorderableListView(
         shrinkWrap: isDesktop,
         buildDefaultDragHandles: false,
         onReorder: model.reorder,
         scrollDirection: Axis.horizontal,
-        physics: NeverScrollableScrollPhysics(),
+        physics: useLabels
+            ? const ClampingScrollPhysics()
+            : const NeverScrollableScrollPhysics(),
         children: model.visibleEnabledOrderedIndexs.map((t) {
           final selected = !(isDesktop && _showScreenWall) && model.currentTab == t;
           final color = selected
-              ? MyTheme.tabbar(context).selectedTextColor
+              ? (Theme.of(context).brightness == Brightness.light
+                  ? beaconBlue
+                  : MyTheme.tabbar(context).selectedTextColor)
               : MyTheme.tabbar(context).unSelectedTextColor
             ?..withOpacity(0.5);
           final hover = false.obs;
@@ -221,8 +227,19 @@ class _PeerTabPageState extends State<PeerTabPage>
                         decoration: (hover.value
                             ? (selected ? decoBorder : deco)
                             : (selected ? decoBorder : null)),
-                        child: Icon(model.tabIcon(t), color: color)
-                            .paddingSymmetric(horizontal: 4),
+                        alignment: Alignment.center,
+                        child: useLabels
+                            ? Text(model.tabTooltip(t),
+                                    style: TextStyle(
+                                        color: selected
+                                            ? color
+                                            : Theme.of(context).colorScheme.onSurface,
+                                        fontWeight: selected
+                                            ? FontWeight.w700
+                                            : FontWeight.w500))
+                                .paddingSymmetric(horizontal: 8)
+                            : Icon(model.tabIcon(t), color: color)
+                                .paddingSymmetric(horizontal: 4),
                       ).paddingSymmetric(horizontal: 4),
                       onTap: isOptionFixed(kOptionPeerTabIndex)
                           ? null

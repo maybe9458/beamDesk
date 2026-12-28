@@ -271,12 +271,13 @@ pub fn translate_locale(name: String, locale: &str) -> String {
         if let Some(value) = placeholder_value.as_ref() {
             s = s.replace("{}", &value);
         }
-        if !crate::is_rustdesk() {
-            if s.contains("RustDesk")
+        if s.contains("RustDesk") {
+            if !name.starts_with("doc_")
+                && name != "server-oss-not-support-tip"
                 && !name.starts_with("upgrade_rustdesk_server_pro")
                 && name != "powered_by_me"
             {
-                let app_name = crate::get_app_name();
+                let app_name = crate::get_display_name();
                 if !app_name.contains("RustDesk") {
                     s = s.replace("RustDesk", &app_name);
                 } else {
@@ -335,6 +336,14 @@ fn extract_placeholder(input: &str) -> (String, Option<String>) {
 }
 
 mod test {
+    #[test]
+    fn client_brand_preserves_the_protocol_and_attribution() {
+        assert_eq!(crate::get_display_name(), "BeamDesk");
+        assert_eq!(crate::get_uri_prefix(), "beamdesk://");
+        assert!(super::translate_locale("About RustDesk".into(), "en").contains("BeamDesk"));
+        assert!(super::translate_locale("powered_by_me".into(), "en").contains("RustDesk"));
+    }
+
     #[test]
     fn test_extract_placeholders() {
         use super::extract_placeholder as f;

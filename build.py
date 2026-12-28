@@ -910,7 +910,7 @@ def build_flutter_dmg(version, features):
     mac_arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x86_64'
     system2(
         f'FLUTTER_XCODE_ARCHS={mac_arch} FLUTTER_XCODE_ONLY_ACTIVE_ARCH=YES flutter build macos --release')
-    app_path = './build/macos/Build/Products/Release/RustDesk.app'
+    app_path = './build/macos/Build/Products/Release/BeamDesk.app'
     service_path = f'{app_path}/Contents/MacOS/service'
     system2(f'cp -f ../target/release/service "{service_path}"')
     bundle_macos_nextp2p(app_path)
@@ -965,10 +965,10 @@ def build_flutter_windows(version, features, skip_portable_pack, portable):
     os.chdir('libs/portable')
     system2('pip3 install -r requirements.txt')
     system2(
-        f'python3 ./generate.py -f ../../{flutter_build_dir_2} -o . -e ../../{flutter_build_dir_2}/rustdesk.exe')
+        f'python3 ./generate.py -f ../../{flutter_build_dir_2} -o . -e ../../{flutter_build_dir_2}/beamdesk.exe')
     os.chdir('../..')
     package_type = "portable" if portable else "install"
-    output = Path(f"rustdesk-{version}-{package_type}.exe").resolve()
+    output = Path(f"beamdesk-{version}-{package_type}.exe").resolve()
     os.replace("target/release/rustdesk-portable-packer.exe", output)
     print(f"output location: {output}")
 

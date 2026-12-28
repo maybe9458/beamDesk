@@ -1262,6 +1262,14 @@ class RustdeskImpl {
   }
 
   Future<void> mainInit({required String appDir, dynamic hint}) {
+    if (!isCustomClient()) {
+      final link = html.document.querySelector('link[rel="icon"]') ??
+          html.LinkElement();
+      link.setAttribute('rel', 'icon');
+      link.setAttribute('type', 'image/svg+xml');
+      link.setAttribute('href', 'assets/assets/icon.svg');
+      if (link.parent == null) html.document.head?.append(link);
+    }
     // JS -> Dart shortcut bridge. The matcher in flutter/web/js/src/
     // shortcut_matcher.ts calls `window.onShortcutTriggered(actionId)` when a
     // binding fires; route it to the active session's ShortcutModel.
@@ -1525,10 +1533,19 @@ class RustdeskImpl {
 
   String translate(
       {required String name, required String locale, dynamic hint}) {
-    return js.context.callMethod('getByName', [
+    final String text = js.context.callMethod('getByName', [
       'translate',
       jsonEncode({'locale': locale, 'text': name})
     ]);
+    if (text.contains('RustDesk') &&
+        !name.startsWith('doc_') &&
+        name != 'server-oss-not-support-tip' &&
+        !name.startsWith('upgrade_rustdesk_server_pro') &&
+        name != 'powered_by_me' &&
+        !isCustomClient()) {
+      return text.replaceAll('RustDesk', 'BeamDesk');
+    }
+    return text;
   }
 
   int sessionGetRgbaSize(

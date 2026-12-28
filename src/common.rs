@@ -1268,7 +1268,9 @@ fn clear_software_update_url() {
 
 fn parse_github_asset_version(file_name: &str, arch: &str, format: &str) -> Option<String> {
     let suffix = format!("-{arch}.{format}");
-    let rest = file_name.strip_prefix("rustdesk-")?;
+    let rest = file_name
+        .strip_prefix("beamdesk-")
+        .or_else(|| file_name.strip_prefix("rustdesk-"))?;
     let version_raw = rest.strip_suffix(&suffix)?;
     display_version_from_release_id(version_raw).ok()
 }
@@ -1435,7 +1437,7 @@ fn process_github_update_check_response(bytes: Bytes) -> ResultType<()> {
 #[tokio::main(flavor = "current_thread")]
 pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
     let url = GITHUB_RELEASES_API_URL.to_owned();
-    let user_agent = format!("rustdeskNext/{}", crate::VERSION);
+    let user_agent = format!("BeamDesk/{}", crate::VERSION);
     let proxy_conf = Config::get_socks();
     let tls_url = get_url_for_tls(&url, &proxy_conf);
     let tls_type = get_cached_tls_type(tls_url);
@@ -1495,9 +1497,19 @@ pub fn get_app_name() -> String {
     hbb_common::config::APP_NAME.read().unwrap().clone()
 }
 
+pub fn get_display_name() -> String {
+    let name = get_app_name();
+    if name == "RustDesk" {
+        "BeamDesk".to_owned()
+    } else {
+        name
+    }
+}
+
 #[inline]
 pub fn is_rustdesk() -> bool {
-    hbb_common::config::APP_NAME.read().unwrap().eq("RustDesk")
+    let name = hbb_common::config::APP_NAME.read().unwrap();
+    name.eq("BeamDesk") || name.eq("RustDesk")
 }
 
 #[inline]
@@ -2975,7 +2987,7 @@ pub fn get_builtin_option(key: &str) -> String {
 
 #[inline]
 pub fn is_custom_client() -> bool {
-    get_app_name() != "RustDesk"
+    !is_rustdesk()
 }
 
 pub fn verify_login(_raw: &str, _id: &str) -> bool {
@@ -3598,6 +3610,28 @@ mod tests {
             .expect("android universal fallback candidate");
         assert_eq!(armv7.file_name, "rustdesk-2.0.6-universal.apk");
         assert_eq!(armv7.size, 8000);
+
+        let beam_payload = format!(
+            r#"[
+              {{
+                "draft": false,
+                "html_url": "https://github.com/maybe9458/rustdeskNext/releases/tag/rustdesknext",
+                "assets": [
+                  {{
+                    "name": "beamdesk-2.0.7-aarch64.apk",
+                    "size": 6000,
+                    "browser_download_url": "https://github.com/maybe9458/rustdeskNext/releases/download/rustdesknext/beamdesk-2.0.7-aarch64.apk",
+                    "digest": "sha256:{sha}"
+                  }}
+                ]
+              }}
+            ]"#
+        );
+        let beam_arm64 = select_github_update_candidate(beam_payload.as_bytes(), "aarch64", "apk")
+            .unwrap()
+            .expect("beamdesk android arm64 candidate");
+        assert_eq!(beam_arm64.version, "2.0.7");
+        assert_eq!(beam_arm64.file_name, "beamdesk-2.0.7-aarch64.apk");
     }
 
     #[test]

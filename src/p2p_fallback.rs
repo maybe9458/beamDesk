@@ -702,7 +702,9 @@ fn is_rustdesk_nextp2p_process(name: &str, cmd: &[String]) -> bool {
 fn is_rustdesk_parent_name(parent_name: &str, current_exe_name: &str) -> bool {
     let parent = parent_name.to_ascii_lowercase();
     let current = current_exe_name.to_ascii_lowercase();
-    (!current.is_empty() && parent == current) || parent.contains("rustdesk")
+    (!current.is_empty() && parent == current)
+        || parent.contains("beamdesk")
+        || parent.contains("rustdesk")
 }
 
 fn find_stale_nextp2p_pids(

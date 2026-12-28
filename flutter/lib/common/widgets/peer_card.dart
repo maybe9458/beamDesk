@@ -2,6 +2,7 @@ import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common/widgets/beacon_home.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
@@ -22,7 +23,7 @@ typedef PopupMenuEntryBuilder = Future<List<mod_menu.PopupMenuEntry<String>>>
 
 enum PeerUiType { grid, tile, list }
 
-final peerCardUiType = PeerUiType.grid.obs;
+final peerCardUiType = PeerUiType.list.obs;
 
 bool? hideUsernameOnCard;
 
@@ -85,13 +86,7 @@ class _PeerCardState extends State<_PeerCard>
 
   Widget _buildPortrait() {
     final peer = super.widget.peer;
-    return Card(
-        margin: EdgeInsets.symmetric(horizontal: 2),
-        child: gestureDetector(
-          child: Container(
-              padding: EdgeInsets.only(left: 12, top: 8, bottom: 8),
-              child: _buildPeerTile(context, peer, null)),
-        ));
+    return gestureDetector(child: _buildPeerTile(context, peer, null));
   }
 
   Widget _buildLandscape() {
@@ -134,10 +129,85 @@ class _PeerCardState extends State<_PeerCard>
     return peerTabShowNote(widget.tab) && peer.note.isNotEmpty;
   }
 
+  Widget _deviceRow(Peer peer, String name, bool portrait) {
+    final theme = Theme.of(context);
+    final title = peer.alias.isNotEmpty ? peer.alias : name;
+    final id = formatID(peer.id);
+    final icon = switch (peer.platform) {
+      kPeerPlatformAndroid => Icons.phone_android,
+      kPeerPlatformMacOS => Icons.laptop_mac,
+      kPeerPlatformLinux => Icons.dns_outlined,
+      _ => Icons.desktop_windows_outlined,
+    };
+    final status = translate(peer.online ? 'Online' : 'Offline');
+    return Container(
+      height: 64,
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: theme.dividerColor)),
+      ),
+      child: Row(children: [
+        const SizedBox(width: 8),
+        Stack(children: [
+          Tooltip(
+            message: peer.platform,
+            child: Icon(icon, size: 32, color: beaconBlue),
+          ),
+          if (_shouldBuildPasswordIcon(peer))
+            const Positioned(
+                right: 0, bottom: 0, child: Icon(Icons.key, size: 12)),
+        ]),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Tooltip(
+            message: [name, if (_showNote(peer)) peer.note].join('\n'),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title.isEmpty ? id : title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleSmall
+                        ?.copyWith(fontWeight: FontWeight.w600)),
+                if (title.isNotEmpty || _showNote(peer))
+                  Text(
+                      [if (title.isNotEmpty) id, if (_showNote(peer)) peer.note]
+                          .join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurface.withOpacity(.65))),
+              ],
+            ),
+          ),
+        ),
+        Tooltip(
+          message: status,
+          child: Icon(Icons.circle,
+              size: 9, color: peer.online ? Colors.green : Colors.grey),
+        ),
+        if (!portrait) ...[
+          const SizedBox(width: 6),
+          SizedBox(
+              width: 90,
+              child:
+                  Text(status, maxLines: 1, overflow: TextOverflow.ellipsis)),
+        ],
+        if (portrait)
+          checkBoxOrActionMorePortrait(peer)
+        else
+          checkBoxOrActionMoreLandscape(peer, isTile: true),
+      ]),
+    );
+  }
+
   makeChild(bool isPortrait, Peer peer) {
     final name = hideUsernameOnCard == true
         ? peer.hostname
         : '${peer.username}${peer.username.isNotEmpty && peer.hostname.isNotEmpty ? '@' : ''}${peer.hostname}';
+    if (isPortrait || peerCardUiType.value == PeerUiType.list) {
+      return _deviceRow(peer, name, isPortrait);
+    }
     final greyStyle = TextStyle(
         fontSize: 11,
         color: Theme.of(context).textTheme.titleLarge?.color?.withOpacity(0.6));

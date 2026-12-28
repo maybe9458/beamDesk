@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/animated_rotation_widget.dart';
+import 'package:flutter_hbb/common/widgets/beacon_home.dart';
 import 'package:flutter_hbb/common/widgets/custom_password.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/connection_page.dart';
@@ -49,6 +50,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   var watchIsCanRecordAudio = false;
   Timer? _updateTimer;
   bool isCardClosed = false;
+  bool _showPassword = false;
 
   final RxBool _editHover = false.obs;
   final RxBool _block = false.obs;
@@ -78,6 +80,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   Widget buildLeftPane(BuildContext context) {
     final isIncomingOnly = bind.isIncomingOnly();
     final isOutgoingOnly = bind.isOutgoingOnly();
+    if (!isIncomingOnly && !isOutgoingOnly && !bind.isCustomClient()) {
+      return _beaconSidebar(context);
+    }
     final children = <Widget>[
       if (!isOutgoingOnly) buildPresetPasswordWarning(),
       if (bind.isCustomClient())
@@ -210,6 +215,151 @@ class _DesktopHomePageState extends State<DesktopHomePage>
               ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _beaconSidebar(BuildContext context) {
+    final model = gFFI.serverModel;
+    final theme = Theme.of(context);
+    final width = beaconSidebarWidth(context);
+    final label = theme.textTheme.bodyMedium?.copyWith(
+        color: theme.colorScheme.onSurface.withOpacity(.68));
+    Future<void> copy(String text) async {
+      await Clipboard.setData(ClipboardData(text: text));
+      showToast(translate('Copied'));
+    }
+
+    final idBoard = Row(children: [
+      Expanded(
+        child: ValueListenableBuilder<TextEditingValue>(
+          valueListenable: model.serverId,
+          builder: (_, value, __) => GestureDetector(
+            onDoubleTap: () => copy(value.text),
+            child: FittedBox(
+              alignment: Alignment.centerLeft,
+              fit: BoxFit.scaleDown,
+              child: SelectableText(value.text,
+                  style: const TextStyle(fontSize: 28,
+                      fontWeight: FontWeight.w700)),
+            ),
+          ),
+        ),
+      ),
+      IconButton(
+        iconSize: 19,
+        tooltip: translate('Copy'),
+        onPressed: () => copy(model.serverId.text),
+        icon: const Icon(Icons.copy_outlined),
+      ),
+    ]);
+
+    final passwordBoard = ListenableBuilder(
+      listenable: model,
+      builder: (_, __) {
+        final available = model.approveMode != 'click' &&
+            model.verificationMethod != kUsePermanentPassword &&
+            model.serverPasswd.text.isNotEmpty &&
+            model.serverPasswd.text != translate('Generating ...') &&
+            model.serverPasswd.text != '-';
+        return Row(children: [
+          Expanded(
+            child: GestureDetector(
+              onDoubleTap: available ? () => copy(model.serverPasswd.text) : null,
+              child: TextField(
+                controller: model.serverPasswd,
+                readOnly: true,
+                obscureText: available && !_showPassword,
+                decoration: const InputDecoration.collapsed(hintText: ''),
+                style: const TextStyle(fontSize: 19, letterSpacing: 2),
+              ).workaroundFreezeLinuxMint(),
+            ),
+          ),
+          if (available) ...[
+            IconButton(
+              constraints: const BoxConstraints.tightFor(width: 34, height: 40),
+              padding: EdgeInsets.zero,
+              tooltip: translate('One-time Password'),
+              iconSize: 20,
+              icon: Icon(_showPassword ? Icons.visibility_off_outlined : Icons.visibility_outlined),
+              onPressed: () => setState(() => _showPassword = !_showPassword),
+            ),
+            IconButton(
+              constraints: const BoxConstraints.tightFor(width: 34, height: 40),
+              padding: EdgeInsets.zero,
+              tooltip: translate('Refresh Password'),
+              iconSize: 21,
+              icon: const Icon(Icons.refresh),
+              onPressed: () {
+                setState(() => _showPassword = false);
+                bind.mainUpdateTemporaryPassword();
+              },
+            ),
+          ],
+          if (!bind.isDisableSettings())
+            IconButton(
+              constraints: const BoxConstraints.tightFor(width: 34, height: 40),
+              padding: EdgeInsets.zero,
+              tooltip: translate('Change Password'),
+              iconSize: 17,
+              icon: const Icon(Icons.edit_outlined),
+              onPressed: () => DesktopSettingPage.switch2page(SettingsTabKey.safety),
+            ),
+        ]);
+      },
+    );
+
+    return SizedBox(
+      width: width,
+      child: ColoredBox(
+        color: const Color(0xFFF6F4F2),
+        child: Column(children: [
+          Expanded(
+            child: CustomScrollView(
+              controller: _leftPaneScrollController,
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    buildPresetPasswordWarning(),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 20, 16, 0),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        BeaconWordmark(appDisplayName),
+                        const SizedBox(height: 22),
+                        Text(translate('ID'), style: label),
+                        idBoard,
+                        const Divider(height: 26),
+                        Text(translate('One-time Password'), style: label),
+                        passwordBoard,
+                      ]),
+                    ),
+                    Obx(() => buildHelpCards(stateGlobal.updateUrl.value)),
+                  ]),
+                ),
+                const SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Align(alignment: Alignment.bottomLeft, child: BeaconCoast()),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          SizedBox(
+            height: 42,
+            child: Row(children: [
+              const SizedBox(width: 18),
+              if (version.isNotEmpty) Text('v$version', style: theme.textTheme.bodySmall),
+              const Spacer(),
+              if (!bind.isDisableSettings())
+                IconButton(
+                  tooltip: translate('Settings'),
+                  onPressed: DesktopTabPage.onAddSetting,
+                  icon: const Icon(Icons.settings_outlined, size: 20),
+                ),
+              const SizedBox(width: 8),
+            ]),
+          ),
+        ]),
       ),
     );
   }
@@ -478,7 +628,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     if (!bind.isCustomClient() &&
         updateUrl.isNotEmpty &&
         !isCardClosed &&
-        bind.mainUriPrefixSync().contains('rustdesk')) {
+        (bind.mainUriPrefixSync().contains('beamdesk') ||
+            bind.mainUriPrefixSync().contains('rustdesk'))) {
       final isToUpdate = ((isWindows || isMacOS) && bind.mainIsInstalled()) ||
           (isLinux && bind.mainGetCommonSync(key: 'is-deb-installed') == 'true');
       String btnText = isToUpdate ? 'Update' : 'Download';
@@ -657,18 +808,13 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       children: [
         Container(
           margin: EdgeInsets.fromLTRB(
-              0, marginTop, 0, bind.isIncomingOnly() ? marginTop : 0),
+              16, marginTop, 16, bind.isIncomingOnly() ? marginTop : 0),
           child: Container(
               decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                begin: Alignment.centerLeft,
-                end: Alignment.centerRight,
-                colors: [
-                  Color.fromARGB(255, 226, 66, 188),
-                  Color.fromARGB(255, 244, 114, 124),
-                ],
-              )),
-              padding: EdgeInsets.all(20),
+                color: beaconBlue,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              padding: const EdgeInsets.all(14),
               child: Column(
                   mainAxisAlignment: MainAxisAlignment.start,
                   crossAxisAlignment: CrossAxisAlignment.start,

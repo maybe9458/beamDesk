@@ -568,4 +568,4 @@ if __name__ == "__main__":
     if not gen_custom_dialog_bitmaps():
         sys.exit(-1)
 
-    replace_app_name_in_langs(args.app_name)
+    replace_app_name_in_langs("BeamDesk" if args.app_name == "RustDesk" else args.app_name)
