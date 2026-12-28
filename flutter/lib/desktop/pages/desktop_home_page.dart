@@ -347,8 +347,13 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           SizedBox(
             height: 42,
             child: Row(children: [
-              const SizedBox(width: 18),
-              if (version.isNotEmpty) Text('v$version', style: theme.textTheme.bodySmall),
+              const SizedBox(width: 11),
+              if (version.isNotEmpty)
+                BeaconVersionBadge(
+                  label: 'v$version',
+                  tooltip: translate('About'),
+                  onTap: () => showBeamDeskAboutDialog(context),
+                ),
               const Spacer(),
               if (!bind.isDisableSettings())
                 IconButton(
@@ -1084,6 +1089,42 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       shouldBeBlocked(_block, canBeBlocked);
     }
   }
+}
+
+Future<void> showBeamDeskAboutDialog(BuildContext context) async {
+  final ver = await bind.mainGetVersion();
+  final buildDate = await bind.mainGetBuildDate();
+  final myId = await bind.mainGetMyId();
+  final fingerprint = isWeb ? '' : await bind.mainGetFingerprint();
+  if (!context.mounted) return;
+  await showDialog<void>(
+    context: context,
+    builder: (_) => BeamDeskAboutDialog(
+      appName: appDisplayName,
+      version: ver.isNotEmpty ? ver : version,
+      buildDate: buildDate,
+      myId: myId,
+      fingerprint: fingerprint,
+      aboutTitle: translate('About'),
+      description: translate('Pure P2P encrypted remote desktop.'),
+      buildDateLabel: translate('Build Date'),
+      myIdLabel: translate('My ID'),
+      fingerprintLabel: translate('Fingerprint'),
+      copyLabel: translate('Copy'),
+      okLabel: translate('OK'),
+      onCopy: () async {
+        final lines = [
+          '$appDisplayName v${ver.isNotEmpty ? ver : version}',
+          if (buildDate.isNotEmpty) '${translate('Build Date')}: $buildDate',
+          if (myId.isNotEmpty) '${translate('My ID')}: $myId',
+          if (fingerprint.isNotEmpty)
+            '${translate('Fingerprint')}: $fingerprint',
+        ].join('\n');
+        await Clipboard.setData(ClipboardData(text: lines));
+        showToast(translate('Copied'));
+      },
+    ),
+  );
 }
 
 void setPasswordDialog({VoidCallback? notEmptyCallback}) async {

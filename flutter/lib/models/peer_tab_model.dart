@@ -30,6 +30,13 @@ class PeerTabModel with ChangeNotifier {
     'Address book',
     'Accessible devices',
   ];
+  static const List<String> shortTabNames = [
+    'Recent',
+    'Favorites',
+    'LAN',
+    'Address book',
+    'Devices',
+  ];
   static const List<IconData> icons = [
     Icons.access_time_filled,
     Icons.star,
@@ -129,6 +136,13 @@ class PeerTabModel with ChangeNotifier {
       return translate(tabNames[index]);
     }
     return index.toString();
+  }
+
+  String tabLabel(int index) {
+    if (index >= 0 && index < shortTabNames.length) {
+      return translate(shortTabNames[index]);
+    }
+    return tabTooltip(index);
   }
 
   IconData tabIcon(int index) {

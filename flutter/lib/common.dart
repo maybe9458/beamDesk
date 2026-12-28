@@ -3678,6 +3678,7 @@ class ComboBox extends StatelessWidget {
   late final String initialKey;
   late final Function(String key) onChanged;
   late final bool enabled;
+  final bool compact;
   late String current;
 
   ComboBox({
@@ -3687,6 +3688,7 @@ class ComboBox extends StatelessWidget {
     required this.initialKey,
     required this.onChanged,
     this.enabled = true,
+    this.compact = false,
   }) : super(key: key);
 
   @override
@@ -3697,30 +3699,36 @@ class ComboBox extends StatelessWidget {
     }
     var ref = values[index].obs;
     current = keys[index];
-    return Container(
+    final box = Container(
       decoration: BoxDecoration(
+        color: compact ? Colors.white : null,
         border: Border.all(
-          color: enabled
-              ? MyTheme.color(context).border2 ?? MyTheme.border
-              : MyTheme.border,
+          color: compact
+              ? const Color(0xFFDCDFE4)
+              : (enabled
+                  ? MyTheme.color(context).border2 ?? MyTheme.border
+                  : MyTheme.border),
         ),
-        borderRadius:
-            BorderRadius.circular(8), //border raiuds of dropdown button
+        borderRadius: BorderRadius.circular(compact ? 6 : 8),
       ),
-      height: 42, // should be the height of a TextField
+      height: compact ? 30 : 42,
       child: Obx(() => DropdownButton<String>(
             isExpanded: true,
+            isDense: compact,
             value: ref.value,
             elevation: 16,
             underline: Container(),
             style: TextStyle(
                 color: enabled
-                    ? Theme.of(context).textTheme.titleMedium?.color
+                    ? (compact
+                        ? const Color(0xFF1F2329)
+                        : Theme.of(context).textTheme.titleMedium?.color)
                     : disabledTextColor(context, enabled)),
-            icon: const Icon(
+            icon: Icon(
               Icons.expand_more_sharp,
-              size: 20,
-            ).marginOnly(right: 15),
+              size: compact ? 16 : 20,
+              color: compact ? const Color(0xFF667085) : null,
+            ).marginOnly(right: compact ? 8 : 15),
             onChanged: enabled
                 ? (String? newValue) {
                     if (newValue != null && newValue != ref.value) {
@@ -3735,13 +3743,14 @@ class ComboBox extends StatelessWidget {
                 value: value,
                 child: Text(
                   value,
-                  style: const TextStyle(fontSize: 15),
+                  style: TextStyle(fontSize: compact ? 12.5 : 15),
                   overflow: TextOverflow.ellipsis,
-                ).marginOnly(left: 15),
+                ).marginOnly(left: compact ? 10 : 15),
               );
             }).toList(),
           )),
-    ).marginOnly(bottom: 5);
+    );
+    return compact ? box : box.marginOnly(bottom: 5);
   }
 }
 

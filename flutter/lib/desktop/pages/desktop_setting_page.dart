@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
+import 'package:flutter_hbb/common/widgets/beacon_home.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
@@ -28,17 +29,17 @@ import 'package:url_launcher/url_launcher_string.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/login.dart';
 
-const double _kTabWidth = 200;
-const double _kTabHeight = 42;
-const double _kCardFixedWidth = 540;
-const double _kCardLeftMargin = 15;
+const double _kTabWidth = 210;
+const double _kTabHeight = 36;
+const double _kCardFixedWidth = 560;
+const double _kCardLeftMargin = 20;
 const double _kContentHMargin = 15;
 const double _kContentHSubMargin = _kContentHMargin + 33;
 const double _kCheckBoxLeftMargin = 10;
 const double _kRadioLeftMargin = 10;
-const double _kListViewBottomMargin = 15;
-const double _kTitleFontSize = 20;
-const double _kContentFontSize = 15;
+const double _kListViewBottomMargin = 20;
+const double _kTitleFontSize = 14;
+const double _kContentFontSize = 13;
 const Color _accentColor = MyTheme.accent;
 const String _kSettingPageControllerTag = 'settingPageController';
 const String _kSettingPageTabKeyTag = 'settingPageTabKey';
@@ -80,7 +81,6 @@ class DesktopSettingPage extends StatefulWidget {
         !bind.isDisableSettings() &&
         bind.mainGetBuildinOption(key: kOptionHideRemotePrinterSetting) != 'Y')
       SettingsTabKey.printer,
-    SettingsTabKey.about,
   ];
 
   DesktopSettingPage({Key? key, required this.initialTabkey}) : super(key: key);
@@ -276,27 +276,104 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    final baseTheme = Theme.of(context);
+    final settingsTheme = baseTheme.copyWith(
+      checkboxTheme: CheckboxThemeData(
+        visualDensity: VisualDensity.compact,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+        side: WidgetStateBorderSide.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return BorderSide.none;
+          }
+          return BorderSide(
+            color: states.contains(WidgetState.disabled)
+                ? const Color(0xFFD5D8DE)
+                : const Color(0xFFC4C9D4),
+            width: 1.5,
+          );
+        }),
+        fillColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return states.contains(WidgetState.disabled)
+                ? const Color(0xFF9CA3AF)
+                : beaconBlue;
+          }
+          return Colors.transparent;
+        }),
+        checkColor: WidgetStateProperty.all(Colors.white),
+      ),
+      radioTheme: RadioThemeData(
+        visualDensity: VisualDensity.compact,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        fillColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) {
+            return const Color(0xFF9CA3AF);
+          }
+          return states.contains(WidgetState.selected)
+              ? beaconBlue
+              : const Color(0xFF98A2B3);
+        }),
+      ),
+      elevatedButtonTheme: ElevatedButtonThemeData(
+        style: ElevatedButton.styleFrom(
+          backgroundColor: beaconBlue,
+          foregroundColor: Colors.white,
+          elevation: 0,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+          textStyle:
+              const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+        ),
+      ),
+    );
     return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.background,
+      backgroundColor: Colors.white,
       body: _buildBlock(
         children: <Widget>[
           SizedBox(
             width: _kTabWidth,
-            child: Column(
-              children: [
-                _header(context),
-                Flexible(child: _listView(tabs: _settingTabs())),
-              ],
+            child: ColoredBox(
+              color: const Color(0xFFF6F4F2),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _header(context),
+                  Expanded(child: _listView(tabs: _settingTabs())),
+                  if (version.isNotEmpty) ...[
+                    const Divider(
+                        height: 1, thickness: 1, color: Color(0xFFE6E3DF)),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 9, vertical: 7),
+                      child: BeaconVersionBadge(
+                        label: '$appDisplayName · v$version',
+                        tooltip: translate('About'),
+                        onTap: () => showBeamDeskAboutDialog(context),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
-          const VerticalDivider(width: 1),
+          const VerticalDivider(
+              width: 1, thickness: 1, color: Color(0xFFE6E3DF)),
           Expanded(
             child: Container(
-              color: Theme.of(context).scaffoldBackgroundColor,
-              child: PageView(
-                controller: controller,
-                physics: NeverScrollableScrollPhysics(),
-                children: _children(),
+              color: Colors.white,
+              child: Theme(
+                data: settingsTheme,
+                child: DefaultTextStyle.merge(
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: Color(0xFF1F2329),
+                  ),
+                  child: PageView(
+                    controller: controller,
+                    physics: NeverScrollableScrollPhysics(),
+                    children: _children(),
+                  ),
+                ),
               ),
             ),
           )
@@ -306,41 +383,38 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   }
 
   Widget _header(BuildContext context) {
-    final settingsText = Text(
-      translate('Settings'),
-      textAlign: TextAlign.left,
-      style: const TextStyle(
-        color: _accentColor,
-        fontSize: _kTitleFontSize,
-        fontWeight: FontWeight.w400,
-      ),
-    );
-    return Row(
-      children: [
-        if (isWeb)
-          IconButton(
-            onPressed: () {
-              if (Navigator.canPop(context)) {
-                Navigator.pop(context);
-              }
-            },
-            icon: Icon(Icons.arrow_back),
-          ).marginOnly(left: 5),
-        if (isWeb)
-          SizedBox(
-            height: 62,
-            child: Align(
-              alignment: Alignment.center,
-              child: settingsText,
+    return Padding(
+      padding: EdgeInsets.fromLTRB(isWeb ? 6 : 16, 18, 16, 12),
+      child: Row(
+        children: [
+          if (isWeb)
+            IconButton(
+              onPressed: () {
+                if (Navigator.canPop(context)) {
+                  Navigator.pop(context);
+                }
+              },
+              icon: const Icon(Icons.arrow_back, size: 18),
             ),
-          ).marginOnly(left: 20),
-        if (!isWeb)
-          SizedBox(
-            height: 62,
-            child: settingsText,
-          ).marginOnly(left: 20, top: 10),
-        const Spacer(),
-      ],
+          Container(
+            width: 3,
+            height: 16,
+            decoration: BoxDecoration(
+              color: beaconBlue,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            translate('Settings'),
+            style: const TextStyle(
+              color: Color(0xFF111318),
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -348,46 +422,96 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
     final scrollController = ScrollController();
     return ListView(
       controller: scrollController,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
       children: tabs.map((tab) => _listItem(tab: tab)).toList(),
     );
   }
 
   Widget _listItem({required _TabInfo tab}) {
+    final hover = false.obs;
     return Obx(() {
-      bool selected = tab.key == selectedTab.value;
-      return SizedBox(
-        width: _kTabWidth,
-        height: _kTabHeight,
-        child: InkWell(
-          onTap: () {
-            if (selectedTab.value != tab.key) {
-              int index = DesktopSettingPage.tabKeys.indexOf(tab.key);
-              if (index == -1) {
-                return;
+      final selected = tab.key == selectedTab.value;
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            hoverColor: Colors.transparent,
+            splashColor: Colors.transparent,
+            highlightColor: Colors.transparent,
+            onHover: (v) => hover.value = v,
+            onTap: () {
+              if (selectedTab.value != tab.key) {
+                int index = DesktopSettingPage.tabKeys.indexOf(tab.key);
+                if (index == -1) {
+                  return;
+                }
+                controller.jumpToPage(index);
               }
-              controller.jumpToPage(index);
-            }
-            selectedTab.value = tab.key;
-          },
-          child: Row(children: [
-            Container(
-              width: 4,
-              height: _kTabHeight * 0.7,
-              color: selected ? _accentColor : null,
+              selectedTab.value = tab.key;
+            },
+            child: Container(
+              height: _kTabHeight,
+              decoration: BoxDecoration(
+                color: selected
+                    ? Colors.white
+                    : (hover.value
+                        ? const Color(0xFFECEAE6).withOpacity(0.75)
+                        : Colors.transparent),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: selected
+                      ? const Color(0xFFE7E4DF)
+                      : Colors.transparent,
+                ),
+              ),
+              child: Stack(
+                alignment: Alignment.centerLeft,
+                children: [
+                  if (selected)
+                    Positioned(
+                      left: 1,
+                      top: 6,
+                      bottom: 6,
+                      child: Container(
+                        width: 3,
+                        decoration: const BoxDecoration(
+                          color: beaconBlue,
+                          borderRadius: BorderRadius.only(
+                            topRight: Radius.circular(2),
+                            bottomRight: Radius.circular(2),
+                          ),
+                        ),
+                      ),
+                    ),
+                  Row(children: [
+                    const SizedBox(width: 12),
+                    Icon(
+                      selected ? tab.selected : tab.unselected,
+                      color: selected ? beaconBlue : const Color(0xFF6B7280),
+                      size: 16,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        translate(tab.label),
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: selected
+                              ? const Color(0xFF111318)
+                              : const Color(0xFF525866),
+                          fontWeight:
+                              selected ? FontWeight.w600 : FontWeight.w500,
+                          fontSize: _kContentFontSize,
+                        ),
+                      ),
+                    ),
+                  ]),
+                ],
+              ),
             ),
-            Icon(
-              selected ? tab.selected : tab.unselected,
-              color: selected ? _accentColor : null,
-              size: 20,
-            ).marginOnly(left: 13, right: 10),
-            Text(
-              translate(tab.label),
-              style: TextStyle(
-                  color: selected ? _accentColor : null,
-                  fontWeight: FontWeight.w400,
-                  fontSize: _kContentFontSize),
-            ),
-          ]),
+          ),
         ),
       );
     });
@@ -416,7 +540,9 @@ class _GeneralState extends State<_General> {
       controller: scrollController,
       children: [
         if (!isWeb) service(),
-        _Card(title: 'Language', children: [language()]),
+        _Card(title: 'Language', title_suffix: [
+          SizedBox(width: 210, child: language()),
+        ], children: const []),
         if (!isWeb) hwcodec(),
         if (!isWeb) audio(context),
         if (!isWeb) record(context),
@@ -779,16 +905,21 @@ class _GeneralState extends State<_General> {
     }
 
     builder(devices, currentDevice, setDevice) {
-      final child = ComboBox(
-        keys: devices,
-        values: devices,
-        initialKey: currentDevice,
-        onChanged: (key) async {
-          setDevice(key);
-          setState(() {});
-        },
-      ).marginOnly(left: _kContentHMargin);
-      return _Card(title: 'Audio Input Device', children: [child]);
+      final child = SizedBox(
+        width: 220,
+        child: ComboBox(
+          keys: devices,
+          values: devices,
+          initialKey: currentDevice,
+          compact: true,
+          onChanged: (key) async {
+            setDevice(key);
+            setState(() {});
+          },
+        ),
+      );
+      return _Card(
+          title: 'Audio Input Device', title_suffix: [child], children: const []);
     }
 
     return AudioInput(builder: builder, isCm: false, isVoiceCall: false);
@@ -912,6 +1043,7 @@ class _GeneralState extends State<_General> {
         keys: keys,
         values: values,
         initialKey: currentKey,
+        compact: true,
         onChanged: (key) async {
           await bind.mainSetLocalOption(key: kCommConfKeyLang, value: key);
           if (isWeb) reloadCurrentWindow();
@@ -919,7 +1051,7 @@ class _GeneralState extends State<_General> {
           if (!isWeb) bind.mainChangeLanguage(lang: key);
         },
         enabled: !isOptFixed,
-      ).marginOnly(left: _kContentHMargin);
+      );
     });
   }
 
@@ -1227,26 +1359,34 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
           break;
       }
 
-      return _Card(title: 'Permissions', children: [
-        ComboBox(
-            keys: [
-              defaultOptionAccessMode,
-              'full',
-              'view',
-            ],
-            values: [
-              translate('Custom'),
-              translate('Full Access'),
-              translate('Screen Share'),
-            ],
-            enabled: enabled && !isOptionFixed(kOptionAccessMode),
-            initialKey: initialKey,
-            onChanged: (mode) async {
-              await bind.mainSetOption(key: kOptionAccessMode, value: mode);
-              setState(() {});
-            }).marginOnly(left: _kContentHMargin),
-        Column(
-          children: [
+      return _Card(
+        title: 'Permissions',
+        title_suffix: [
+          SizedBox(
+            width: 156,
+            child: ComboBox(
+              keys: [
+                defaultOptionAccessMode,
+                'full',
+                'view',
+              ],
+              values: [
+                translate('Custom'),
+                translate('Full Access'),
+                translate('Screen Share'),
+              ],
+              compact: true,
+              enabled: enabled && !isOptionFixed(kOptionAccessMode),
+              initialKey: initialKey,
+              onChanged: (mode) async {
+                await bind.mainSetOption(key: kOptionAccessMode, value: mode);
+                setState(() {});
+              },
+            ),
+          ),
+        ],
+        children: [
+          _twoColumnGrid([
             _OptionCheckBox(
                 context, 'Enable keyboard/mouse', kOptionEnableKeyboard,
                 enabled: enabled, fakeValue: fakeValue),
@@ -1285,9 +1425,9 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
             _OptionCheckBox(context, 'Enable remote configuration modification',
                 kOptionAllowRemoteConfigModification,
                 enabled: enabled, fakeValue: fakeValue),
-          ],
-        ),
-      ]);
+          ]),
+        ],
+      );
     }
 
     return tmpWrapper();
@@ -1419,34 +1559,43 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
           final usePassword = model.approveMode != 'click';
 
           final isApproveModeFixed = isOptionFixed(kOptionApproveMode);
-          return _Card(title: 'Password', children: [
-            ComboBox(
-              enabled: !locked && !isApproveModeFixed,
-              keys: modeKeys,
-              values: modeValues,
-              initialKey: modeInitialKey,
-              onChanged: (key) => model.setApproveMode(key),
-            ).marginOnly(left: _kContentHMargin),
-            if (usePassword) radios[0],
-            if (usePassword)
-              _SubLabeledWidget(
-                  context,
-                  'One-time password length',
-                  Row(
-                    children: [
-                      ...lengthRadios,
-                    ],
-                  ),
-                  enabled: tmpEnabled && !locked),
-            if (usePassword) numericOneTimePassword,
-            if (usePassword) radios[1],
-            if (usePassword && !isChangePermanentPasswordDisabled())
-              _SubButton('Set permanent password', setPasswordDialog,
-                  permEnabled && !locked),
-            // if (usePassword)
-            //   hide_cm(!locked).marginOnly(left: _kContentHSubMargin - 6),
-            if (usePassword) radios[2],
-          ]);
+          return _Card(
+            title: 'Password',
+            title_suffix: [
+              SizedBox(
+                width: 220,
+                child: ComboBox(
+                  enabled: !locked && !isApproveModeFixed,
+                  compact: true,
+                  keys: modeKeys,
+                  values: modeValues,
+                  initialKey: modeInitialKey,
+                  onChanged: (key) => model.setApproveMode(key),
+                ),
+              ),
+            ],
+            children: [
+              if (usePassword) radios[0],
+              if (usePassword)
+                _SubLabeledWidget(
+                    context,
+                    'One-time password length',
+                    Row(
+                      children: [
+                        ...lengthRadios,
+                      ],
+                    ),
+                    enabled: tmpEnabled && !locked),
+              if (usePassword) numericOneTimePassword,
+              if (usePassword) radios[1],
+              if (usePassword && !isChangePermanentPasswordDisabled())
+                _SubButton('Set permanent password', setPasswordDialog,
+                    permEnabled && !locked),
+              // if (usePassword)
+              //   hide_cm(!locked).marginOnly(left: _kContentHSubMargin - 6),
+              if (usePassword) radios[2],
+            ],
+          );
         })));
   }
 
@@ -2027,16 +2176,18 @@ class _DisplayState extends State<_Display> {
 
     final groupValue = bind.mainGetUserDefaultOption(key: kOptionViewStyle);
     return _Card(title: 'Default View Style', children: [
-      _Radio(context,
-          value: kRemoteViewStyleOriginal,
-          groupValue: groupValue,
-          label: 'Scale original',
-          onChanged: isOptFixed ? null : onChanged),
-      _Radio(context,
-          value: kRemoteViewStyleAdaptive,
-          groupValue: groupValue,
-          label: 'Scale adaptive',
-          onChanged: isOptFixed ? null : onChanged),
+      _twoColumnGrid([
+        _Radio(context,
+            value: kRemoteViewStyleOriginal,
+            groupValue: groupValue,
+            label: 'Scale original',
+            onChanged: isOptFixed ? null : onChanged),
+        _Radio(context,
+            value: kRemoteViewStyleAdaptive,
+            groupValue: groupValue,
+            label: 'Scale adaptive',
+            onChanged: isOptFixed ? null : onChanged),
+      ]),
     ]);
   }
 
@@ -2097,31 +2248,33 @@ class _DisplayState extends State<_Display> {
     final isOptFixed = isOptionFixed(kOptionImageQuality);
     final groupValue = bind.mainGetUserDefaultOption(key: kOptionImageQuality);
     return _Card(title: 'Default Image Quality', children: [
-      _Radio(context,
-          value: kRemoteImageQualityBest,
-          groupValue: groupValue,
-          label: 'Good image quality',
-          onChanged: isOptFixed ? null : onChanged),
-      _Radio(context,
-          value: kRemoteImageQualityBalanced,
-          groupValue: groupValue,
-          label: 'Balanced',
-          onChanged: isOptFixed ? null : onChanged),
-      _Radio(context,
-          value: kRemoteImageQualityLow,
-          groupValue: groupValue,
-          label: 'Optimize reaction time',
-          onChanged: isOptFixed ? null : onChanged),
-      _Radio(context,
-          value: kRemoteImageQualityHigh60,
-          groupValue: groupValue,
-          label: 'High quality (60 FPS)',
-          onChanged: isOptFixed ? null : onChanged),
-      _Radio(context,
-          value: kRemoteImageQualityCustom,
-          groupValue: groupValue,
-          label: 'Custom',
-          onChanged: isOptFixed ? null : onChanged),
+      _twoColumnGrid([
+        _Radio(context,
+            value: kRemoteImageQualityBest,
+            groupValue: groupValue,
+            label: 'Good image quality',
+            onChanged: isOptFixed ? null : onChanged),
+        _Radio(context,
+            value: kRemoteImageQualityBalanced,
+            groupValue: groupValue,
+            label: 'Balanced',
+            onChanged: isOptFixed ? null : onChanged),
+        _Radio(context,
+            value: kRemoteImageQualityLow,
+            groupValue: groupValue,
+            label: 'Optimize reaction time',
+            onChanged: isOptFixed ? null : onChanged),
+        _Radio(context,
+            value: kRemoteImageQualityHigh60,
+            groupValue: groupValue,
+            label: 'High quality (60 FPS)',
+            onChanged: isOptFixed ? null : onChanged),
+        _Radio(context,
+            value: kRemoteImageQualityCustom,
+            groupValue: groupValue,
+            label: 'Custom',
+            onChanged: isOptFixed ? null : onChanged),
+      ]),
       Offstage(
         offstage: groupValue != kRemoteImageQualityCustom,
         child: customImageQualitySetting(),
@@ -2182,27 +2335,29 @@ class _DisplayState extends State<_Display> {
       debugPrint("failed to parse supported hwdecodings, err=$e");
     }
     return _Card(title: 'Default Codec', children: [
-      _Radio(context,
-          value: 'auto',
-          groupValue: groupValue,
-          label: 'Auto',
-          onChanged: isOptFixed ? null : onChanged),
-      _Radio(context,
-          value: 'vp8',
-          groupValue: groupValue,
-          label: 'VP8',
-          onChanged: isOptFixed ? null : onChanged),
-      _Radio(context,
-          value: 'vp9',
-          groupValue: groupValue,
-          label: 'VP9',
-          onChanged: isOptFixed ? null : onChanged),
-      _Radio(context,
-          value: 'av1',
-          groupValue: groupValue,
-          label: 'AV1',
-          onChanged: isOptFixed ? null : onChanged),
-      ...hwRadios,
+      _twoColumnGrid([
+        _Radio(context,
+            value: 'auto',
+            groupValue: groupValue,
+            label: 'Auto',
+            onChanged: isOptFixed ? null : onChanged),
+        _Radio(context,
+            value: 'vp8',
+            groupValue: groupValue,
+            label: 'VP8',
+            onChanged: isOptFixed ? null : onChanged),
+        _Radio(context,
+            value: 'vp9',
+            groupValue: groupValue,
+            label: 'VP9',
+            onChanged: isOptFixed ? null : onChanged),
+        _Radio(context,
+            value: 'av1',
+            groupValue: groupValue,
+            label: 'AV1',
+            onChanged: isOptFixed ? null : onChanged),
+        ...hwRadios.cast<Widget>(),
+      ]),
     ]);
   }
 
@@ -2271,7 +2426,8 @@ class _DisplayState extends State<_Display> {
   Widget other(BuildContext context) {
     final children =
         otherDefaultSettings().map((e) => otherRow(e.$1, e.$2)).toList();
-    return _Card(title: 'Other Default Options', children: children);
+    return _Card(
+        title: 'Other Default Options', children: [_twoColumnGrid(children)]);
   }
 }
 
@@ -2548,6 +2704,7 @@ class __PrinterState extends State<_Printer> {
           initialKey: printerOptions.printerName,
           keys: printerOptions.printerNames,
           values: printerOptions.printerNames,
+          compact: true,
           enabled: printerOptions.action == kValuePrinterIncomingJobSelected,
           onChanged: (value) async {
             await bind.mainSetLocalOption(
@@ -2636,9 +2793,12 @@ class _AboutState extends State<_About> {
                     style: linkStyle,
                   ).marginSymmetric(vertical: 4.0)),
               Container(
-                decoration: const BoxDecoration(color: Color(0xFF2c8cff)),
+                decoration: BoxDecoration(
+                  color: beaconBlue,
+                  borderRadius: BorderRadius.circular(8),
+                ),
                 padding:
-                    const EdgeInsets.symmetric(vertical: 24, horizontal: 8),
+                    const EdgeInsets.symmetric(vertical: 16, horizontal: 14),
                 child: SelectionArea(
                     child: Row(
                   children: [
@@ -2674,6 +2834,25 @@ class _AboutState extends State<_About> {
 
 //#region components
 
+Widget _twoColumnGrid(List<Widget> items) {
+  final rows = <Widget>[];
+  for (var i = 0; i < items.length; i += 2) {
+    rows.add(Padding(
+      padding: EdgeInsets.only(bottom: i + 2 < items.length ? 4 : 0),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: items[i]),
+          const SizedBox(width: 8),
+          Expanded(
+              child: i + 1 < items.length ? items[i + 1] : const SizedBox()),
+        ],
+      ),
+    ));
+  }
+  return Column(children: rows);
+}
+
 // ignore: non_constant_identifier_names
 Widget _Card(
     {required String title,
@@ -2684,27 +2863,61 @@ Widget _Card(
       Flexible(
         child: SizedBox(
           width: _kCardFixedWidth,
-          child: Card(
+          child: Container(
+            margin: const EdgeInsets.only(left: _kCardLeftMargin, top: 16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            foregroundDecoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFE7E4DF)),
+            ),
+            clipBehavior: Clip.antiAlias,
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Expanded(
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFAF9F7),
+                    border: children.isNotEmpty
+                        ? const Border(
+                            bottom: BorderSide(color: Color(0xFFECE9E3)),
+                          )
+                        : null,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
                         child: Text(
-                      translate(title),
-                      textAlign: TextAlign.start,
-                      style: const TextStyle(
-                        fontSize: _kTitleFontSize,
+                          translate(title),
+                          textAlign: TextAlign.start,
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF111318),
+                          ),
+                        ),
                       ),
-                    )),
-                    ...?title_suffix
-                  ],
-                ).marginOnly(left: _kContentHMargin, top: 10, bottom: 10),
-                ...children
-                    .map((e) => e.marginOnly(top: 4, right: _kContentHMargin)),
+                      ...?title_suffix,
+                    ],
+                  ),
+                ),
+                if (children.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 10, 14, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: children
+                          .map((e) => e.marginOnly(top: 4))
+                          .toList(),
+                    ),
+                  ),
               ],
-            ).marginOnly(bottom: 10),
-          ).marginOnly(left: _kCardLeftMargin, top: 15),
+            ),
+          ),
         ),
       ),
     ],
@@ -3058,6 +3271,18 @@ Widget _lock(
   String label,
   Function() onUnlock,
 ) {
+  Future<void> triggerUnlock() async {
+    final unlockPin = bind.mainGetUnlockPin();
+    if (unlockPin.isEmpty || isUnlockPinDisabled()) {
+      bool checked = await callMainCheckSuperUserPermission();
+      if (checked) {
+        onUnlock();
+      }
+    } else {
+      checkUnlockPinDialog(unlockPin, onUnlock);
+    }
+  }
+
   return Offstage(
       offstage: !locked,
       child: Row(
@@ -3065,33 +3290,57 @@ Widget _lock(
           Flexible(
             child: SizedBox(
               width: _kCardFixedWidth,
-              child: Card(
-                child: ElevatedButton(
-                  child: SizedBox(
-                      height: 25,
-                      child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(
-                              Icons.security_sharp,
-                              size: 20,
-                            ),
-                            Text(translate(label)).marginOnly(left: 5),
-                          ]).marginSymmetric(vertical: 2)),
-                  onPressed: () async {
-                    final unlockPin = bind.mainGetUnlockPin();
-                    if (unlockPin.isEmpty || isUnlockPinDisabled()) {
-                      bool checked = await callMainCheckSuperUserPermission();
-                      if (checked) {
-                        onUnlock();
-                      }
-                    } else {
-                      checkUnlockPinDialog(unlockPin, onUnlock);
-                    }
-                  },
-                ).marginSymmetric(horizontal: 2, vertical: 4),
-              ).marginOnly(left: _kCardLeftMargin),
-            ).marginOnly(top: 10),
+              child: Container(
+                margin: const EdgeInsets.only(left: _kCardLeftMargin, top: 16),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                decoration: BoxDecoration(
+                  color: beaconBlue,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.shield_outlined,
+                      color: Colors.white,
+                      size: 17,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        translate(label),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    SizedBox(
+                      height: 28,
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.white,
+                          foregroundColor: beaconBlue,
+                          elevation: 0,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          textStyle: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        onPressed: triggerUnlock,
+                        child: Text(translate('Unlock')),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
         ],
       ));

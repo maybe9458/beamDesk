@@ -40,6 +40,9 @@ class _TabEntry {
   _TabEntry(this.widget, [this.load]);
 }
 
+const _toolbarIconColor = Color(0xFF667085);
+const _toolbarHoverColor = Color(0xFFF3F4F6);
+
 EdgeInsets? _menuPadding() {
   return (isDesktop || isWebDesktop) ? kDesktopMenuPadding : null;
 }
@@ -118,58 +121,87 @@ class _PeerTabPageState extends State<PeerTabPage>
       textBaseline: TextBaseline.ideographic,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Obx(() => SizedBox(
-              height: 32,
-              child: Container(
-                padding: stateGlobal.isPortrait.isTrue
-                    ? EdgeInsets.symmetric(horizontal: 2)
-                    : null,
-                child: selectionWrap(Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Expanded(
-                        child: visibleContextMenuListener(
-                            _createSwitchBar(context))),
-                    if (stateGlobal.isPortrait.isTrue)
-                      ..._portraitRightActions(context)
-                    else if (!(isDesktop && _showScreenWall))
-                      ..._landscapeRightActions(context)
-                  ],
-                )),
-              ),
+        Obx(() => Container(
+              height: 36,
+              decoration: stateGlobal.isPortrait.isTrue
+                  ? null
+                  : const BoxDecoration(
+                      border: Border(
+                        bottom: BorderSide(color: Color(0xFFEAECF0), width: 1),
+                      ),
+                    ),
+              padding: stateGlobal.isPortrait.isTrue
+                  ? const EdgeInsets.symmetric(horizontal: 2)
+                  : null,
+              child: selectionWrap(Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                      child: visibleContextMenuListener(
+                          _createSwitchBar(context))),
+                  if (stateGlobal.isPortrait.isTrue)
+                    ..._portraitRightActions(context)
+                  else if (!(isDesktop && _showScreenWall))
+                    ..._landscapeRightActions(context)
+                ],
+              )),
             ).paddingOnly(right: stateGlobal.isPortrait.isTrue ? 0 : 12)),
         _createPeersView(),
       ],
     );
   }
 
-  Widget _buildScreenWallTab(BuildContext context) {
+  Widget _buildScreenWallTab(BuildContext context, {required bool useLabels}) {
     final selected = _showScreenWall;
-    final color = selected
-        ? MyTheme.tabbar(context).selectedTextColor
-        : MyTheme.tabbar(context).unSelectedTextColor
-      ?..withOpacity(0.5);
     final hover = false.obs;
-    final deco = BoxDecoration(
-        color: Theme.of(context).colorScheme.background,
-        borderRadius: BorderRadius.circular(6));
-    final decoBorder = BoxDecoration(
-        border: Border(
-      bottom: BorderSide(width: 2, color: color!),
-    ));
+    final iconColor = selected
+        ? beaconBlue
+        : MyTheme.tabbar(context).unSelectedTextColor?.withOpacity(0.5);
     return Obx(() => Tooltip(
           preferBelow: false,
           message: translate('Screen wall'),
           child: InkWell(
+            hoverColor: Colors.transparent,
+            splashColor: Colors.transparent,
+            highlightColor: Colors.transparent,
             child: Container(
-              height: 32,
+              height: 35,
+              padding: EdgeInsets.symmetric(horizontal: useLabels ? 9 : 6),
               alignment: Alignment.center,
-              decoration: (hover.value
-                  ? (selected ? decoBorder : deco)
-                  : (selected ? decoBorder : null)),
-              child: Icon(Icons.view_module_rounded, color: color)
-                  .paddingSymmetric(horizontal: 4),
-            ).paddingSymmetric(horizontal: 4),
+              decoration: (!useLabels && hover.value && !selected)
+                  ? BoxDecoration(
+                      color: _toolbarHoverColor,
+                      borderRadius: BorderRadius.circular(6),
+                    )
+                  : null,
+              child: Container(
+                height: 35,
+                alignment: Alignment.center,
+                decoration: selected
+                    ? const BoxDecoration(
+                        border: Border(
+                          bottom: BorderSide(width: 2, color: beaconBlue),
+                        ),
+                      )
+                    : null,
+                child: useLabels
+                    ? Text(
+                        translate('Screen wall'),
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: selected
+                              ? beaconBlue
+                              : (hover.value
+                                  ? const Color(0xFF111318)
+                                  : const Color(0xFF525866)),
+                          fontWeight:
+                              selected ? FontWeight.w600 : FontWeight.w500,
+                        ),
+                      )
+                    : Icon(Icons.view_module_rounded,
+                        size: 18, color: iconColor),
+              ),
+            ),
             onTap: () {
               final model = gFFI.peerTabModel;
               if (model.multiSelectionMode) {
@@ -200,20 +232,10 @@ class _PeerTabPageState extends State<PeerTabPage>
             : const NeverScrollableScrollPhysics(),
         children: model.visibleEnabledOrderedIndexs.map((t) {
           final selected = !(isDesktop && _showScreenWall) && model.currentTab == t;
-          final color = selected
-              ? (Theme.of(context).brightness == Brightness.light
-                  ? beaconBlue
-                  : MyTheme.tabbar(context).selectedTextColor)
-              : MyTheme.tabbar(context).unSelectedTextColor
-            ?..withOpacity(0.5);
+          final iconColor = selected
+              ? beaconBlue
+              : MyTheme.tabbar(context).unSelectedTextColor?.withOpacity(0.5);
           final hover = false.obs;
-          final deco = BoxDecoration(
-              color: Theme.of(context).colorScheme.background,
-              borderRadius: BorderRadius.circular(6));
-          final decoBorder = BoxDecoration(
-              border: Border(
-            bottom: BorderSide(width: 2, color: color!),
-          ));
           counter += 1;
           return ReorderableDragStartListener(
               key: ValueKey(t),
@@ -223,24 +245,50 @@ class _PeerTabPageState extends State<PeerTabPage>
                     message: model.tabTooltip(t),
                     onTriggered: isMobile ? mobileShowTabVisibilityMenu : null,
                     child: InkWell(
+                      hoverColor: Colors.transparent,
+                      splashColor: Colors.transparent,
+                      highlightColor: Colors.transparent,
                       child: Container(
-                        decoration: (hover.value
-                            ? (selected ? decoBorder : deco)
-                            : (selected ? decoBorder : null)),
+                        height: 35,
+                        padding:
+                            EdgeInsets.symmetric(horizontal: useLabels ? 9 : 6),
                         alignment: Alignment.center,
-                        child: useLabels
-                            ? Text(model.tabTooltip(t),
-                                    style: TextStyle(
-                                        color: selected
-                                            ? color
-                                            : Theme.of(context).colorScheme.onSurface,
-                                        fontWeight: selected
-                                            ? FontWeight.w700
-                                            : FontWeight.w500))
-                                .paddingSymmetric(horizontal: 8)
-                            : Icon(model.tabIcon(t), color: color)
-                                .paddingSymmetric(horizontal: 4),
-                      ).paddingSymmetric(horizontal: 4),
+                        decoration: (!useLabels && hover.value && !selected)
+                            ? BoxDecoration(
+                                color: _toolbarHoverColor,
+                                borderRadius: BorderRadius.circular(6),
+                              )
+                            : null,
+                        child: Container(
+                          height: 35,
+                          alignment: Alignment.center,
+                          decoration: selected
+                              ? const BoxDecoration(
+                                  border: Border(
+                                    bottom:
+                                        BorderSide(width: 2, color: beaconBlue),
+                                  ),
+                                )
+                              : null,
+                          child: useLabels
+                              ? Text(
+                                  model.tabLabel(t),
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: selected
+                                        ? beaconBlue
+                                        : (hover.value
+                                            ? const Color(0xFF111318)
+                                            : const Color(0xFF525866)),
+                                    fontWeight: selected
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                  ),
+                                )
+                              : Icon(model.tabIcon(t),
+                                  size: 18, color: iconColor),
+                        ),
+                      ),
                       onTap: isOptionFixed(kOptionPeerTabIndex)
                           ? null
                           : () async {
@@ -259,7 +307,7 @@ class _PeerTabPageState extends State<PeerTabPage>
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Flexible(fit: FlexFit.loose, child: peerTabs),
-        _buildScreenWallTab(context),
+        _buildScreenWallTab(context, useLabels: useLabels),
       ],
     );
   }
@@ -295,7 +343,6 @@ class _PeerTabPageState extends State<PeerTabPage>
   Widget _createRefresh(
       {required PeerTabIndex index, required RxBool loading}) {
     final model = Provider.of<PeerTabModel>(context);
-    final textColor = Theme.of(context).textTheme.titleLarge?.color;
     return Offstage(
       offstage: model.currentTab != index.index,
       child: Tooltip(
@@ -307,12 +354,12 @@ class _PeerTabPageState extends State<PeerTabPage>
               }
             },
             spinning: loading,
-            child: RotatedBox(
+            child: const RotatedBox(
                 quarterTurns: 2,
                 child: Icon(
                   Icons.refresh,
-                  size: 18,
-                  color: textColor,
+                  size: 16,
+                  color: _toolbarIconColor,
                 ))),
       ),
     );
@@ -323,7 +370,6 @@ class _PeerTabPageState extends State<PeerTabPage>
   }
 
   Widget _createMultiSelection() {
-    final textColor = Theme.of(context).textTheme.titleLarge?.color;
     final model = Provider.of<PeerTabModel>(context);
     return _hoverAction(
       toolTip: translate('Select'),
@@ -336,9 +382,9 @@ class _PeerTabPageState extends State<PeerTabPage>
       },
       child: SvgPicture.asset(
         "assets/checkbox-outline.svg",
-        width: 18,
-        height: 18,
-        colorFilter: svgColor(textColor),
+        width: 16,
+        height: 16,
+        colorFilter: svgColor(_toolbarIconColor),
       ),
     );
   }
@@ -621,9 +667,10 @@ class _PeerTabPageState extends State<PeerTabPage>
         context: context,
         toolTip: translate('Toggle Tags'),
         hoverableWhenfalse: hideAbTagsPanel,
-        child: Icon(
+        child: const Icon(
           Icons.tag_rounded,
-          size: 18,
+          size: 16,
+          color: _toolbarIconColor,
         ),
         onTap: () async {
           await bind.mainSetLocalOption(
@@ -637,9 +684,10 @@ class _PeerTabPageState extends State<PeerTabPage>
     return _hoverAction(
         context: context,
         toolTip: translate('ab_web_console_tip'),
-        child: Icon(
+        child: const Icon(
           Icons.open_in_new,
-          size: 18,
+          size: 16,
+          color: _toolbarIconColor,
         ),
         onTap: () async {
           final url = await bind.mainGetApiServer();
@@ -658,7 +706,7 @@ class _PeerTabPageState extends State<PeerTabPage>
   List<Widget> _landscapeRightActions(BuildContext context) {
     final model = Provider.of<PeerTabModel>(context);
     return [
-      const PeerSearchBar().marginOnly(right: 13),
+      const PeerSearchBar(),
       _createRefresh(
           index: PeerTabIndex.ab, loading: gFFI.abModel.currentAbLoading),
       _createRefresh(
@@ -784,15 +832,15 @@ class _PeerSearchBarState extends State<PeerSearchBar> {
         : _hoverAction(
             context: context,
             toolTip: translate('Search'),
-            padding: const EdgeInsets.only(right: 2),
             onTap: () {
               setState(() {
                 drawer = true;
               });
             },
-            child: Icon(
+            child: const Icon(
               Icons.search_rounded,
-              color: Theme.of(context).hintColor,
+              size: 17,
+              color: _toolbarIconColor,
             ));
   }
 
@@ -807,8 +855,10 @@ class _PeerSearchBarState extends State<PeerSearchBar> {
     });
     return Obx(() => Container(
           width: stateGlobal.isPortrait.isTrue ? 120 : 140,
+          height: 28,
           decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.background,
+            color: const Color(0xFFF9FAFB),
+            border: Border.all(color: const Color(0xFFE5E7EB)),
             borderRadius: BorderRadius.circular(6),
           ),
           child: Row(
@@ -816,10 +866,11 @@ class _PeerSearchBarState extends State<PeerSearchBar> {
               Expanded(
                 child: Row(
                   children: [
-                    Icon(
+                    const Icon(
                       Icons.search_rounded,
-                      color: Theme.of(context).hintColor,
-                    ).marginSymmetric(horizontal: 4),
+                      size: 15,
+                      color: _toolbarIconColor,
+                    ).marginSymmetric(horizontal: 5),
                     Expanded(
                       child: TextField(
                         autofocus: true,
@@ -835,16 +886,16 @@ class _PeerSearchBarState extends State<PeerSearchBar> {
                             .titleLarge
                             ?.color
                             ?.withOpacity(0.5),
-                        cursorHeight: 18,
+                        cursorHeight: 16,
                         cursorWidth: 1,
-                        style: const TextStyle(fontSize: 14),
+                        style: const TextStyle(fontSize: 13),
                         decoration: InputDecoration(
                           contentPadding:
-                              const EdgeInsets.symmetric(vertical: 6),
+                              const EdgeInsets.symmetric(vertical: 4),
                           hintText:
                               focused.value ? null : translate("Search ID"),
                           hintStyle: TextStyle(
-                              fontSize: 14, color: Theme.of(context).hintColor),
+                              fontSize: 13, color: Theme.of(context).hintColor),
                           border: InputBorder.none,
                           isDense: true,
                         ),
@@ -852,8 +903,9 @@ class _PeerSearchBarState extends State<PeerSearchBar> {
                     ),
                     // Icon(Icons.close),
                     IconButton(
-                      alignment: Alignment.centerRight,
-                      padding: const EdgeInsets.only(right: 2),
+                      constraints:
+                          const BoxConstraints.tightFor(width: 24, height: 24),
+                      padding: EdgeInsets.zero,
                       onPressed: () {
                         setState(() {
                           peerSearchTextController.clear();
@@ -863,9 +915,10 @@ class _PeerSearchBarState extends State<PeerSearchBar> {
                       },
                       icon: Tooltip(
                           message: translate('Close'),
-                          child: Icon(
+                          child: const Icon(
                             Icons.close,
-                            color: Theme.of(context).hintColor,
+                            size: 14,
+                            color: _toolbarIconColor,
                           )),
                     ),
                   ],
@@ -954,7 +1007,8 @@ class _PeerViewDropdownState extends State<PeerViewDropdown> {
               : peerCardUiType.value == PeerUiType.list
                   ? Icons.view_list_rounded
                   : Icons.view_agenda_rounded,
-          size: 18,
+          size: 16,
+          color: _toolbarIconColor,
         ),
         onTapDown: (details) {
           final x = details.globalPosition.dx;
@@ -1028,9 +1082,10 @@ class _PeerSortDropdownState extends State<PeerSortDropdown> {
     return _hoverAction(
       context: context,
       toolTip: translate('Sort by'),
-      child: Icon(
+      child: const Icon(
         Icons.sort_rounded,
-        size: 18,
+        size: 16,
+        color: _toolbarIconColor,
       ),
       onTapDown: (details) {
         final x = details.globalPosition.dx;
@@ -1077,7 +1132,7 @@ class RefreshWidgetState extends State<RefreshWidget> {
   @override
   Widget build(BuildContext context) {
     final deco = BoxDecoration(
-      color: Theme.of(context).colorScheme.background,
+      color: _toolbarHoverColor,
       borderRadius: BorderRadius.circular(6),
     );
     return AnimatedRotation(
@@ -1089,10 +1144,13 @@ class RefreshWidgetState extends State<RefreshWidget> {
           }
         },
         child: Container(
-          padding: EdgeInsets.all(4.0),
-          margin: EdgeInsets.symmetric(horizontal: 1),
+          width: 28,
+          height: 28,
+          alignment: Alignment.center,
+          margin: const EdgeInsets.symmetric(horizontal: 1),
           decoration: hover ? deco : null,
           child: InkWell(
+              borderRadius: BorderRadius.circular(6),
               onTap: () {
                 if (mounted) setState(() => turns += 1.0);
                 widget.onPressed();
@@ -1116,20 +1174,23 @@ Widget _hoverAction(
     required String toolTip,
     GestureTapDownCallback? onTapDown,
     RxBool? hoverableWhenfalse,
-    EdgeInsetsGeometry padding = const EdgeInsets.all(4.0)}) {
+    EdgeInsetsGeometry padding = const EdgeInsets.all(5.0)}) {
   final hover = false.obs;
   final deco = BoxDecoration(
-    color: Theme.of(context).colorScheme.background,
+    color: _toolbarHoverColor,
     borderRadius: BorderRadius.circular(6),
   );
   return Tooltip(
     message: toolTip,
     child: Obx(
       () => Container(
-          margin: EdgeInsets.symmetric(horizontal: 1),
+          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+          alignment: Alignment.center,
+          margin: const EdgeInsets.symmetric(horizontal: 1),
           decoration:
               (hover.value || hoverableWhenfalse?.value == false) ? deco : null,
           child: InkWell(
+              borderRadius: BorderRadius.circular(6),
               onHover: (value) => hover.value = value,
               onTap: onTap,
               onTapDown: onTapDown,

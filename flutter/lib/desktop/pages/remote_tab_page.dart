@@ -20,6 +20,7 @@ import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
 import 'package:bot_toast/bot_toast.dart';
+import 'package:provider/provider.dart';
 
 import '../../common/widgets/dialog.dart';
 import '../../models/platform_model.dart';
@@ -141,6 +142,9 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           mainAxisSize: MainAxisSize.min,
           children: [
             _RelativeMouseModeHint(tabController: tabController),
+            if (!isWebDesktop)
+              _TitlebarControlCenter(tabController: tabController)
+                  .marginOnly(right: 4),
             const AddButton(),
           ],
         ),
@@ -623,6 +627,54 @@ class _RelativeMouseModeHint extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      );
+    });
+  }
+}
+
+class _TitlebarControlCenter extends StatelessWidget {
+  final DesktopTabController tabController;
+
+  const _TitlebarControlCenter({Key? key, required this.tabController})
+      : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(() {
+      if (tabController.state.value.tabs.isEmpty) {
+        return const SizedBox.shrink();
+      }
+      final selectedTabInfo = tabController.state.value.selectedTabInfo;
+      if (selectedTabInfo.page is! RemotePage) {
+        return const SizedBox.shrink();
+      }
+      final remotePage = selectedTabInfo.page as RemotePage;
+      final peerId = remotePage.id;
+      final connectionType = ConnectionTypeState.find(peerId);
+      if (!connectionType.isValid()) {
+        return const SizedBox.shrink();
+      }
+      if (!Get.isRegistered<FFI>(tag: peerId)) {
+        return const SizedBox.shrink();
+      }
+      final ffi = Get.find<FFI>(tag: peerId);
+      if (ffi.ffiModel.pi.isSet.isFalse ||
+          ffi.inputModel.relativeMouseMode.value) {
+        return const SizedBox.shrink();
+      }
+      return KeyedSubtree(
+        key: ValueKey('cc_$peerId'),
+        child: MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: ffi.ffiModel),
+            ChangeNotifierProvider.value(value: ffi.recordingModel),
+          ],
+          child: RemoteControlCenter(
+            id: peerId,
+            ffi: ffi,
+            state: remotePage.toolbarState,
+          ),
         ),
       );
     });

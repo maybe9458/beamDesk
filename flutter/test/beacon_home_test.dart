@@ -42,4 +42,61 @@ void main() {
       expect(connected, '123 456 789');
     });
   }
+
+  testWidgets('BeaconIconButton fires onPressed and shows tooltip',
+      (tester) async {
+    var tapped = false;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: BeaconIconButton(
+          icon: Icons.copy_outlined,
+          tooltip: 'Copy',
+          onPressed: () => tapped = true,
+        ),
+      ),
+    ));
+    await tester.tap(find.byTooltip('Copy'));
+    expect(tapped, isTrue);
+  });
+
+  testWidgets('BeamDeskAboutDialog renders version info and handles copy/ok',
+      (tester) async {
+    var copied = false;
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: BeaconVersionBadge(
+            label: 'v2.0.6',
+            tooltip: 'About',
+            onTap: () => showDialog<void>(
+              context: context,
+              builder: (_) => BeamDeskAboutDialog(
+                appName: 'BeamDesk',
+                version: '2.0.6',
+                buildDate: '2026-12-28 07:22',
+                myId: '11 724 560',
+                fingerprint: 'f400 3719',
+                aboutTitle: 'About',
+                description: 'Pure P2P encrypted remote desktop.',
+                buildDateLabel: 'Build Date',
+                myIdLabel: 'My ID',
+                fingerprintLabel: 'Fingerprint',
+                copyLabel: 'Copy',
+                okLabel: 'OK',
+                onCopy: () => copied = true,
+              ),
+            ),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('v2.0.6'));
+    await tester.pumpAndSettle();
+    expect(find.text('BeamDesk'), findsOneWidget);
+    await tester.tap(find.text('Copy'));
+    expect(copied, isTrue);
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.text('BeamDesk'), findsNothing);
+  });
 }
