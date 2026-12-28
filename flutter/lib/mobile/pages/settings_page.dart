@@ -1384,6 +1384,7 @@ class __DisplayPageState extends State<_DisplayPage> {
                 _RadioEntry('Good image quality', kRemoteImageQualityBest),
                 _RadioEntry('Balanced', kRemoteImageQualityBalanced),
                 _RadioEntry('Optimize reaction time', kRemoteImageQualityLow),
+                _RadioEntry('High quality (60 FPS)', kRemoteImageQualityHigh60),
                 _RadioEntry('Custom', kRemoteImageQualityCustom),
               ],
               getter: () {

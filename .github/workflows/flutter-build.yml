@@ -65,7 +65,7 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_CMAKE_VERSION: "4.3.0"
   ARMV7_VCPKG_COMMIT_ID: "6f29f12e82a8293156836ad81cc9bf5af41fe836" # 2025.01.13, got "/opt/artifacts/vcpkg/vcpkg: No such file or directory" with latest version
-  VERSION: "2.0.4"
+  VERSION: "2.0.5"
   NDK_VERSION: "r28c"
   #signing keys env variable checks
   ANDROID_SIGNING_KEY: "${{ secrets.ANDROID_SIGNING_KEY }}"
@@ -354,7 +354,7 @@ jobs:
         run: |
           if ("${{ matrix.job.target }}" -eq "x86_64-pc-windows-msvc" -and $env:NEXTP2P_BASE_URL) {
             $env:NEXTP2P_URL = "$($env:NEXTP2P_BASE_URL.TrimEnd('/'))/nextp2p-x86_64-pc-windows-msvc.exe"
-            $env:NEXTP2P_SHA256 = "7a75eafd3f9511492b86281ebec8ba0ba6573ed9fbf8098fff57ca2880d7641e"
+            $env:NEXTP2P_SHA256 = "ded0261317e12907b979b8c2c40215049d2c0edb89a885debcde1edacca9c8d0"
             $env:REQUIRE_NEXTP2P = "1"
           }
           # Windows: build RustDesk
@@ -1137,12 +1137,12 @@ jobs:
             case "${{ matrix.job.target }}" in
               x86_64-apple-darwin)
                 export NEXTP2P_URL="${NEXTP2P_BASE_URL%/}/nextp2p-x86_64-apple-darwin"
-                export NEXTP2P_SHA256="f61c9689fd52fc67e9d002c29f6bb983152dd928b6aec0d49e4cd4856d58aaa3"
+                export NEXTP2P_SHA256="9bbab28a2ddbc77eabc2d441f6fb0816fb354a6d49fcbcd73f8752b9fed816d6"
                 export REQUIRE_NEXTP2P="1"
                 ;;
               aarch64-apple-darwin)
                 export NEXTP2P_URL="${NEXTP2P_BASE_URL%/}/nextp2p-aarch64-apple-darwin"
-                export NEXTP2P_SHA256="eabc344bcf2ba179fb33df1560a912a34da892ed3a54e94ca54e7e6c58dff2b7"
+                export NEXTP2P_SHA256="47f639fda6f0495d6ffd76dc9674f11bebcee451c5a97f01bb3c015f6cfd97dd"
                 export REQUIRE_NEXTP2P="1"
                 ;;
             esac
@@ -1681,7 +1681,7 @@ jobs:
               mkdir -p ./flutter/android/app/src/main/jniLibs/arm64-v8a
               cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/
               cp ./target/${{ matrix.job.target }}/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
-              fetch_android_nextp2p arm64-v8a nextp2p-aarch64-linux-android cc99094aaf58fa71150160b6e08292ae89086f8e15277340cec11f70acec470f
+              fetch_android_nextp2p arm64-v8a nextp2p-aarch64-linux-android fb6a743eaace84074c268f3a6841d42d1ae8f4dcf231a087eee21245908013e5
               # build flutter
               pushd flutter
               flutter build apk "--${{ matrix.job.reltype }}" --target-platform android-arm64 --split-per-abi
@@ -1691,7 +1691,7 @@ jobs:
               mkdir -p ./flutter/android/app/src/main/jniLibs/armeabi-v7a
               cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/arm-linux-androideabi/libc++_shared.so ./flutter/android/app/src/main/jniLibs/armeabi-v7a/
               cp ./target/${{ matrix.job.target }}/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/armeabi-v7a/librustdesk.so
-              fetch_android_nextp2p armeabi-v7a nextp2p-armv7-linux-androideabi a13868cf8e94b9030404a1a0623eff60ac61f03b671d37b9025b42fee9d9d23e
+              fetch_android_nextp2p armeabi-v7a nextp2p-armv7-linux-androideabi 4d9b569c1386ef68b9d320cea002e6e4dacba03fe5f1b54204a0ecb88f55d1ae
               # build flutter
               pushd flutter
               flutter build apk "--${{ matrix.job.reltype }}" --target-platform android-arm --split-per-abi
@@ -1701,7 +1701,7 @@ jobs:
               mkdir -p ./flutter/android/app/src/main/jniLibs/x86_64
               cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/x86_64/
               cp ./target/${{ matrix.job.target }}/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/x86_64/librustdesk.so
-              fetch_android_nextp2p x86_64 nextp2p-x86_64-linux-android fecba50da2564b0b9a9afafe6b3518bf7696f16f5064316dc30d6ca590465714
+              fetch_android_nextp2p x86_64 nextp2p-x86_64-linux-android 71c77048cce947b7371245d457d0acef29d26d4cedc8c55c74d4077acd8bb63d
               # build flutter
               pushd flutter
               flutter build apk "--${{ matrix.job.reltype }}" --target-platform android-x64 --split-per-abi
@@ -1907,13 +1907,13 @@ jobs:
           }
           mv ./flutter/android/app/src/main/jniLibs/arm64-v8a/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
           cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/
-          fetch_android_nextp2p arm64-v8a nextp2p-aarch64-linux-android cc99094aaf58fa71150160b6e08292ae89086f8e15277340cec11f70acec470f
+          fetch_android_nextp2p arm64-v8a nextp2p-aarch64-linux-android fb6a743eaace84074c268f3a6841d42d1ae8f4dcf231a087eee21245908013e5
           mv ./flutter/android/app/src/main/jniLibs/armeabi-v7a/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/armeabi-v7a/librustdesk.so
           cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/arm-linux-androideabi/libc++_shared.so ./flutter/android/app/src/main/jniLibs/armeabi-v7a/
-          fetch_android_nextp2p armeabi-v7a nextp2p-armv7-linux-androideabi a13868cf8e94b9030404a1a0623eff60ac61f03b671d37b9025b42fee9d9d23e
+          fetch_android_nextp2p armeabi-v7a nextp2p-armv7-linux-androideabi 4d9b569c1386ef68b9d320cea002e6e4dacba03fe5f1b54204a0ecb88f55d1ae
           mv ./flutter/android/app/src/main/jniLibs/x86_64/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/x86_64/librustdesk.so
           cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/x86_64/
-          fetch_android_nextp2p x86_64 nextp2p-x86_64-linux-android fecba50da2564b0b9a9afafe6b3518bf7696f16f5064316dc30d6ca590465714
+          fetch_android_nextp2p x86_64 nextp2p-x86_64-linux-android 71c77048cce947b7371245d457d0acef29d26d4cedc8c55c74d4077acd8bb63d
           if [ "${{ env.reltype }}" = "debug" ]; then
             mv ./flutter/android/app/src/main/jniLibs/x86/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/x86/librustdesk.so
             cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/i686-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/x86/
@@ -2112,7 +2112,7 @@ jobs:
           if [ -n "${NEXTP2P_BASE_URL:-}" ]; then
             mkdir -p target/nextp2p-download
             curl -fsSL "${NEXTP2P_BASE_URL%/}/nextp2p-x86_64-unknown-linux-gnu" -o target/nextp2p-download/nextp2p
-            echo "aaa67ed0396ac995119a43fc07cbaaf73ab9ef3c634d0bca2e6d98a53e562f6d  target/nextp2p-download/nextp2p" | sha256sum -c -
+            echo "ec887f0c2d1f11c370f34ced54682347b29d5ab026efff7e5513f4e681fc3c93  target/nextp2p-download/nextp2p" | sha256sum -c -
             chmod 0755 target/nextp2p-download/nextp2p
           fi
         shell: bash

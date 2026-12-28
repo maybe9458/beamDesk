@@ -2481,7 +2481,7 @@ impl UserDefaultConfig {
                 self.get_string(key, "scrollauto", vec!["scrolledge", "scrollbar"])
             }
             keys::OPTION_IMAGE_QUALITY => {
-                self.get_string(key, "balanced", vec!["best", "low", "custom"])
+                self.get_string(key, "balanced", vec!["best", "low", "high60", "custom"])
             }
             keys::OPTION_CODEC_PREFERENCE => {
                 self.get_string(key, "auto", vec!["vp8", "vp9", "av1", "h264", "h265"])
@@ -3775,5 +3775,13 @@ mod tests {
         let non_service_root = Config::ipc_path_for_uid(ROOT_UID, "");
         let non_service_user = Config::ipc_path_for_uid(USER_UID, "");
         assert_ne!(non_service_root, non_service_user);
+    }
+
+    #[test]
+    fn test_user_default_image_quality_accepts_high60() {
+        let mut cfg = UserDefaultConfig::default();
+        cfg.options
+            .insert(keys::OPTION_IMAGE_QUALITY.to_string(), "high60".to_string());
+        assert_eq!(cfg.get(keys::OPTION_IMAGE_QUALITY), "high60");
     }
 }

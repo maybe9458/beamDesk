@@ -3083,6 +3083,12 @@ impl LoginConfigHandler {
         let q = self.image_quality.clone();
         if let Some(q) = self.get_image_quality_enum(&q, ignore_default) {
             msg.image_quality = q.into();
+        } else if q == IMAGE_QUALITY_HIGH_60FPS {
+            let allow_more = !crate::using_public_server() || self.direct == Some(true);
+            let (quality, fps) = high_60fps_params(allow_more);
+            msg.custom_image_quality = quality << 8;
+            msg.custom_fps = fps;
+            *self.custom_fps.lock().unwrap() = Some(fps as _);
         } else if q == "custom" {
             let config = self.load_config();
             let allow_more = !crate::using_public_server() || self.direct == Some(true);
@@ -3285,6 +3291,19 @@ impl LoginConfigHandler {
             });
             let mut msg_out = Message::new();
             msg_out.set_misc(misc);
+            res = Some(msg_out);
+        } else if value == IMAGE_QUALITY_HIGH_60FPS {
+            let allow_more = !crate::using_public_server() || self.direct == Some(true);
+            let (quality, fps) = high_60fps_params(allow_more);
+            let mut misc = Misc::new();
+            misc.set_option(OptionMessage {
+                custom_image_quality: quality << 8,
+                custom_fps: fps,
+                ..Default::default()
+            });
+            let mut msg_out = Message::new();
+            msg_out.set_misc(misc);
+            *self.custom_fps.lock().unwrap() = Some(fps as _);
             res = Some(msg_out);
         }
         let mut config = self.load_config();
@@ -5717,5 +5736,33 @@ mod allow_swap_key_tests {
             false,
             PLATFORM_ANDROID
         ));
+    }
+}
+
+pub(crate) const IMAGE_QUALITY_HIGH_60FPS: &str = "high60";
+const HIGH_60FPS_IMAGE_QUALITY: i32 = 150;
+const HIGH_60FPS_FPS: i32 = 60;
+
+fn high_60fps_params(allow_more: bool) -> (i32, i32) {
+    if allow_more {
+        (HIGH_60FPS_IMAGE_QUALITY, HIGH_60FPS_FPS)
+    } else {
+        (100, 30)
+    }
+}
+
+#[cfg(test)]
+mod high_60fps_tests {
+    use super::{high_60fps_params, HIGH_60FPS_FPS, HIGH_60FPS_IMAGE_QUALITY};
+
+    #[test]
+    fn high_60fps_uses_150_quality_and_60_fps_when_allowed() {
+        assert_eq!(high_60fps_params(true), (HIGH_60FPS_IMAGE_QUALITY, HIGH_60FPS_FPS));
+        assert_eq!(((HIGH_60FPS_IMAGE_QUALITY << 8) >> 8) * 2, 300);
+    }
+
+    #[test]
+    fn high_60fps_caps_to_100_quality_and_30_fps_when_restricted() {
+        assert_eq!(high_60fps_params(false), (100, 30));
     }
 }

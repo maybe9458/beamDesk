@@ -424,6 +424,9 @@ const kRemoteImageQualityBalanced = 'balanced';
 /// [kRemoteImageQualityLow] Low image quality, better performance.
 const kRemoteImageQualityLow = 'low';
 
+/// [kRemoteImageQualityHigh60] High image quality at 60 FPS.
+const kRemoteImageQualityHigh60 = 'high60';
+
 /// [kRemoteImageQualityCustom] Custom image quality.
 const kRemoteImageQualityCustom = 'custom';
 

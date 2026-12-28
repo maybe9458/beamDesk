@@ -858,5 +858,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("P2P log exported", ""),
         ("Failed to export P2P log", ""),
         ("Strict NAT4 direct punch timed out. Retrying once automatically.", ""),
+        ("High quality (60 FPS)", ""),
    ].iter().cloned().collect();
 }

@@ -860,6 +860,11 @@ Future<List<TRadioMenu<String>>> toolbarImageQuality(
         onChanged: onChanged,
         actionId: kShortcutActionImageQualityLow),
     TRadioMenu<String>(
+        child: Text(translate('High quality (60 FPS)')),
+        value: kRemoteImageQualityHigh60,
+        groupValue: groupValue,
+        onChanged: onChanged),
+    TRadioMenu<String>(
       child: Text(translate('Custom')),
       value: kRemoteImageQualityCustom,
       groupValue: groupValue,
