@@ -1299,12 +1299,24 @@ fn current_github_update_target() -> (&'static str, &'static str) {
     let format = "dmg";
     #[cfg(target_os = "linux")]
     let format = "deb";
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "android")]
+    let format = "apk";
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android"
+    )))]
     let format = "";
 
     #[cfg(all(target_os = "windows", not(feature = "flutter")))]
     let arch = "x86";
-    #[cfg(not(all(target_os = "windows", not(feature = "flutter"))))]
+    #[cfg(all(target_os = "android", target_arch = "arm"))]
+    let arch = "armv7";
+    #[cfg(not(any(
+        all(target_os = "windows", not(feature = "flutter")),
+        all(target_os = "android", target_arch = "arm")
+    )))]
     let arch = std::env::consts::ARCH;
 
     (arch, format)
@@ -1343,7 +1355,7 @@ fn select_github_update_candidate(
     let expected_dl_prefix =
         format!("https://github.com/{GITHUB_UPDATE_OWNER}/{GITHUB_UPDATE_REPO}/releases/download/");
 
-    let mut best: Option<GithubUpdateCandidate> = None;
+    let mut best: Option<(bool, GithubUpdateCandidate)> = None;
     for release in releases {
         if release.draft || !release.html_url.starts_with(&expected_tag_prefix) {
             continue;
@@ -1352,9 +1364,18 @@ fn select_github_update_candidate(
             if asset.size == 0 || !asset.browser_download_url.starts_with(&expected_dl_prefix) {
                 continue;
             }
-            let Some(version) = parse_github_asset_version(&asset.name, arch, format) else {
-                continue;
-            };
+            let (exact_arch, version) =
+                if let Some(v) = parse_github_asset_version(&asset.name, arch, format) {
+                    (true, v)
+                } else if format == "apk" {
+                    let Some(v) = parse_github_asset_version(&asset.name, "universal", format)
+                    else {
+                        continue;
+                    };
+                    (false, v)
+                } else {
+                    continue;
+                };
             let sha256 = parse_github_sha256_digest(asset.digest.as_deref());
             let candidate = GithubUpdateCandidate {
                 version,
@@ -1366,21 +1387,23 @@ fn select_github_update_candidate(
             };
             let is_better = match &best {
                 None => true,
-                Some(prev) => {
+                Some((prev_exact, prev)) => {
                     let cur_num = get_version_number(&candidate.version);
                     let prev_num = get_version_number(&prev.version);
                     cur_num > prev_num
                         || (cur_num == prev_num
-                            && !candidate.sha256.is_empty()
-                            && prev.sha256.is_empty())
+                            && ((exact_arch && !*prev_exact)
+                                || (exact_arch == *prev_exact
+                                    && !candidate.sha256.is_empty()
+                                    && prev.sha256.is_empty())))
                 }
             };
             if is_better {
-                best = Some(candidate);
+                best = Some((exact_arch, candidate));
             }
         }
     }
-    Ok(best)
+    Ok(best.map(|(_, c)| c))
 }
 
 fn process_github_update_check_response(bytes: Bytes) -> ResultType<()> {
@@ -3536,6 +3559,45 @@ mod tests {
         assert_eq!(linux.version, "2.0.2");
         assert_eq!(linux.size, 4000);
         assert_eq!(linux.sha256, sha);
+    }
+
+    #[test]
+    fn select_github_update_candidate_picks_android_arch_and_falls_back_to_universal() {
+        let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let payload = format!(
+            r#"[
+              {{
+                "draft": false,
+                "html_url": "https://github.com/maybe9458/rustdeskNext/releases/tag/rustdesknext",
+                "assets": [
+                  {{
+                    "name": "rustdesk-2.0.6-universal.apk",
+                    "size": 8000,
+                    "browser_download_url": "https://github.com/maybe9458/rustdeskNext/releases/download/rustdesknext/rustdesk-2.0.6-universal.apk",
+                    "digest": "sha256:{sha}"
+                  }},
+                  {{
+                    "name": "rustdesk-2.0.6-aarch64.apk",
+                    "size": 5000,
+                    "browser_download_url": "https://github.com/maybe9458/rustdeskNext/releases/download/rustdesknext/rustdesk-2.0.6-aarch64.apk",
+                    "digest": "sha256:{sha}"
+                  }}
+                ]
+              }}
+            ]"#
+        );
+
+        let arm64 = select_github_update_candidate(payload.as_bytes(), "aarch64", "apk")
+            .unwrap()
+            .expect("android arm64 candidate");
+        assert_eq!(arm64.file_name, "rustdesk-2.0.6-aarch64.apk");
+        assert_eq!(arm64.size, 5000);
+
+        let armv7 = select_github_update_candidate(payload.as_bytes(), "armv7", "apk")
+            .unwrap()
+            .expect("android universal fallback candidate");
+        assert_eq!(armv7.file_name, "rustdesk-2.0.6-universal.apk");
+        assert_eq!(armv7.size, 8000);
     }
 
     #[test]

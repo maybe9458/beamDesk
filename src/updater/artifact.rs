@@ -41,7 +41,14 @@ pub(crate) fn current_update_arch() -> &'static str {
     {
         "x86"
     }
-    #[cfg(not(all(target_os = "windows", not(feature = "flutter"))))]
+    #[cfg(all(target_os = "android", target_arch = "arm"))]
+    {
+        "armv7"
+    }
+    #[cfg(not(any(
+        all(target_os = "windows", not(feature = "flutter")),
+        all(target_os = "android", target_arch = "arm")
+    )))]
     {
         std::env::consts::ARCH
     }
@@ -72,7 +79,16 @@ pub(crate) fn current_update_format(update_msi: bool) -> &'static str {
     {
         "deb"
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "android")]
+    {
+        "apk"
+    }
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android"
+    )))]
     {
         "unknown"
     }
@@ -214,6 +230,15 @@ pub fn get_update_download_file_from_url(url: &str) -> Option<PathBuf> {
         return None;
     }
 
+    #[cfg(target_os = "android")]
+    {
+        let app_dir = hbb_common::config::APP_DIR.read().unwrap().clone();
+        if app_dir.is_empty() {
+            return None;
+        }
+        Some(PathBuf::from(app_dir).join("updates").join(filename))
+    }
+    #[cfg(not(target_os = "android"))]
     Some(std::env::temp_dir().join(filename))
 }
 

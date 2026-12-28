@@ -43,6 +43,7 @@ const val REQ_EXPORT_FILE = 301
 const val REQ_IMPORT_FILES = 302
 const val REQ_IMPORT_DIRECTORY = 303
 const val REQ_EXPORT_FILES = 304
+const val REQ_INSTALL_UNKNOWN_APP_SOURCES = 305
 
 // Activity responseCode
 const val RES_FAILED = -100
@@ -59,6 +60,7 @@ const val PICK_IMPORT_DIRECTORY = "pick_import_directory"
 const val IMPORT_DIRECTORY = "import_directory"
 const val EXPORT_FILES = "export_files"
 const val GET_VALUE = "get_value"
+const val INSTALL_APK = "install_apk"
 
 const val KEY_IS_SUPPORT_VOICE_CALL = "KEY_IS_SUPPORT_VOICE_CALL"
 

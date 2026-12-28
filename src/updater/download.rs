@@ -192,6 +192,27 @@ fn copy_and_verify_update_artifact<R: Read>(
     verify_update_file_sha256(file, temp_path, expected_sha256)
 }
 
+#[cfg(target_os = "android")]
+pub(crate) fn verify_downloaded_update_file(
+    path: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+) -> ResultType<()> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.file_type().is_file() {
+        bail!("Update artifact is not a regular file: {}", path.display());
+    }
+    if metadata.len() != expected_size {
+        bail!(
+            "Update artifact size mismatch for {}: expected {}, got {}",
+            path.display(),
+            expected_size,
+            metadata.len()
+        );
+    }
+    verify_file_sha256(path, expected_sha256)
+}
+
 fn verify_file_sha256(path: &Path, expected_sha256: &str) -> ResultType<()> {
     let mut file = std::fs::File::open(path)?;
     verify_update_file_sha256(&mut file, path, expected_sha256)

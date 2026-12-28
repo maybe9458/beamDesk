@@ -29,9 +29,11 @@ import android.media.MediaFormat
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.webkit.MimeTypeMap
 import android.util.DisplayMetrics
 import androidx.annotation.RequiresApi
+import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import com.hjq.permissions.XXPermissions
@@ -74,6 +76,7 @@ class MainActivity : FlutterActivity() {
     )
 
     private var pendingPicker: PendingPicker? = null
+    private var pendingInstallApk: File? = null
     private val documentPicker by lazy { DocumentPicker(this) }
 
     private var isAudioStart = false
@@ -242,6 +245,19 @@ class MainActivity : FlutterActivity() {
         }
         if (requestCode == REQ_INVOKE_PERMISSION_ACTIVITY_MEDIA_PROJECTION && resultCode == RES_FAILED) {
             flutterMethodChannel?.invokeMethod("on_media_projection_canceled", null)
+        }
+        if (requestCode == REQ_INSTALL_UNKNOWN_APP_SOURCES) {
+            val apk = pendingInstallApk
+            pendingInstallApk = null
+            if (apk != null && apk.isFile &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls())
+            ) {
+                try {
+                    launchApkInstaller(apk)
+                } catch (e: Exception) {
+                    Log.e(logTag, "Failed to launch APK installer after permission grant", e)
+                }
+            }
         }
     }
 
@@ -416,6 +432,14 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     } else {
                         result.success(false)
+                    }
+                }
+                INSTALL_APK -> {
+                    val apkPath = call.arguments as? String
+                    if (apkPath.isNullOrBlank()) {
+                        result.error("invalid_path", "APK path is empty", null)
+                    } else {
+                        installApkFromPath(apkPath, result)
                     }
                 }
                 PICK_IMPORT_FILES -> {
@@ -691,6 +715,67 @@ class MainActivity : FlutterActivity() {
                 candidate == root || candidate.path.startsWith(root.path + File.separator)
             }
         }
+    }
+
+    private fun installApkFromPath(apkPath: String, result: MethodChannel.Result) {
+        thread {
+            try {
+                val dataRoot = File(applicationInfo.dataDir).canonicalFile
+                val source = File(apkPath).canonicalFile
+                if (!source.path.startsWith(dataRoot.path + File.separator) ||
+                    !source.isFile ||
+                    !source.extension.equals("apk", ignoreCase = true)
+                ) {
+                    runOnUiThread {
+                        result.error("invalid_apk", "APK path is outside app storage or invalid", null)
+                    }
+                    return@thread
+                }
+                val updatesDir = File(cacheDir, "updates").apply { mkdirs() }
+                updatesDir.listFiles()?.forEach { existing ->
+                    if (existing.isFile && existing.extension.equals("apk", ignoreCase = true)) {
+                        existing.delete()
+                    }
+                }
+                val staged = File(updatesDir, source.name)
+                source.copyTo(staged, overwrite = true)
+                source.delete()
+                runOnUiThread {
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            !packageManager.canRequestPackageInstalls()
+                        ) {
+                            pendingInstallApk = staged
+                            val permIntent = Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName")
+                            )
+                            startActivityForResult(permIntent, REQ_INSTALL_UNKNOWN_APP_SOURCES)
+                        } else {
+                            launchApkInstaller(staged)
+                        }
+                        result.success(true)
+                    } catch (e: Exception) {
+                        Log.e(logTag, "Failed to start APK install intent", e)
+                        result.error("install_failed", e.message, null)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(logTag, "Failed to prepare APK for installation", e)
+                runOnUiThread {
+                    result.error("stage_failed", e.message, null)
+                }
+            }
+        }
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(intent)
     }
 
     private fun canonicalExportSource(path: String): File? {

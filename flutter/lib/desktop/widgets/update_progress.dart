@@ -14,6 +14,16 @@ Future<void> _handleUpdateMe(
   platformFFI.unregisterEventHandler(_eventKeyUpdateMe, _eventKeyUpdateMe);
   if (evt.containsKey('error')) {
     _showUpdateError(releasePageUrl, evt['error'] as String);
+    return;
+  }
+  if (isAndroid && evt['apk_path'] is String) {
+    final apkPath = evt['apk_path'] as String;
+    gFFI.dialogManager.dismissAll();
+    try {
+      await platformFFI.invokeMethod('install_apk', apkPath);
+    } catch (error) {
+      _showUpdateError(releasePageUrl, error.toString());
+    }
   }
 }
 
