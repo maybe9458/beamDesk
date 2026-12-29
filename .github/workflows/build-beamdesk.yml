@@ -33,6 +33,7 @@ permissions:
   actions: read
 
 env:
+  SCITER_RUST_VERSION: "1.75"
   RUST_VERSION: "1.75"
   MAC_RUST_VERSION: "1.81"
   CARGO_EXPAND_VERSION: "1.0.95"
