@@ -402,49 +402,71 @@ class BeaconConnectBar extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(builder: (context, constraints) {
       final compact = constraints.maxWidth < 400;
-      return Row(children: [
-        Expanded(child: field),
-        const SizedBox(width: 10),
-        Material(
-          color: beaconBlue,
-          borderRadius: BorderRadius.circular(7),
-          clipBehavior: Clip.antiAlias,
-          child: IconTheme(
-            data: const IconThemeData(color: Colors.white, size: 20),
-            child: SizedBox(
-              height: 46,
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                if (compact)
-                  IconButton(
-                    tooltip: label,
-                    onPressed: onConnect,
-                    icon: const Icon(Icons.arrow_forward),
-                  )
-                else
-                  TextButton(
-                    style: TextButton.styleFrom(
-                        foregroundColor: Colors.white,
-                        minimumSize: const Size(92, 46)),
-                    onPressed: onConnect,
-                    child: ConstrainedBox(
-                      constraints:
-                          BoxConstraints(maxWidth: constraints.maxWidth * .3),
-                      child: Text(label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              fontSize: 16, fontWeight: FontWeight.w600)),
+      return IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(child: field),
+            const SizedBox(width: 10),
+            Material(
+              color: beaconBlue,
+              borderRadius: BorderRadius.circular(7),
+              clipBehavior: Clip.antiAlias,
+              child: IconTheme(
+                data: const IconThemeData(color: Colors.white, size: 20),
+                child: IconButtonTheme(
+                  data: IconButtonThemeData(
+                    style: IconButton.styleFrom(
+                      minimumSize: Size.zero,
+                      padding: EdgeInsets.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                   ),
-                if (menu != null) ...[
-                  const VerticalDivider(width: 1, color: Colors.white38),
-                  SizedBox(width: 40, child: menu),
-                ],
-              ]),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (compact)
+                        SizedBox(
+                          width: 44,
+                          child: IconButton(
+                            tooltip: label,
+                            onPressed: onConnect,
+                            icon: const Icon(Icons.arrow_forward),
+                          ),
+                        )
+                      else
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size(92, 0),
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: onConnect,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                                maxWidth: constraints.maxWidth * .3),
+                            child: Text(label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w600)),
+                          ),
+                        ),
+                      if (menu != null) ...[
+                        const VerticalDivider(width: 1, color: Colors.white38),
+                        SizedBox(width: 40, child: menu),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
             ),
-          ),
+          ],
         ),
-      ]);
+      );
     });
   }
 }

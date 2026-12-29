@@ -73,6 +73,8 @@ class PeerTabModel with ChangeNotifier {
   bool get isShiftDown => _isShiftDown;
   String _lastId = '';
   String get lastId => _lastId;
+  String _activePeerId = '';
+  String get activePeerId => _activePeerId;
 
   PeerTabModel(this.parent) {
     // visible
@@ -127,6 +129,13 @@ class PeerTabModel with ChangeNotifier {
   setCurrentTab(int index) {
     if (_currentTab != index) {
       _currentTab = index;
+      notifyListeners();
+    }
+  }
+
+  setActivePeerId(String id) {
+    if (_activePeerId != id) {
+      _activePeerId = id;
       notifyListeners();
     }
   }

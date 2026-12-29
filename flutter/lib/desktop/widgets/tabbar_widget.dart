@@ -600,8 +600,10 @@ class _DesktopTabState extends State<DesktopTab>
   /// Conditions:
   /// - hide single item when only has one item (home) on [DesktopTabPage].
   bool isHideSingleItem() {
-    return state.value.tabs.length == 1 &&
-        (controller.tabType == DesktopTabType.main ||
+    return (controller.tabType == DesktopTabType.main &&
+            state.value.tabs.every((t) =>
+                t.key == kTabLabelHomePage || t.key == kTabLabelSettingPage)) ||
+        (state.value.tabs.length == 1 &&
             controller.tabType == DesktopTabType.install);
   }
 
@@ -961,8 +963,9 @@ class _ListView extends StatelessWidget {
   /// Conditions:
   /// - hide single item when only has one item (home) on [DesktopTabPage].
   bool isHideSingleItem() {
-    return state.value.tabs.length == 1 &&
-            controller.tabType == DesktopTabType.main ||
+    return (controller.tabType == DesktopTabType.main &&
+            state.value.tabs.every((t) =>
+                t.key == kTabLabelHomePage || t.key == kTabLabelSettingPage)) ||
         controller.tabType == DesktopTabType.install;
   }
 

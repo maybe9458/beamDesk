@@ -1234,9 +1234,9 @@ pub(crate) fn display_version_from_release_id(release_id: &str) -> ResultType<St
 }
 
 pub(crate) const GITHUB_UPDATE_OWNER: &str = "maybe9458";
-pub(crate) const GITHUB_UPDATE_REPO: &str = "rustdeskNext";
+pub(crate) const GITHUB_UPDATE_REPO: &str = "beamDesk";
 const GITHUB_RELEASES_API_URL: &str =
-    "https://api.github.com/repos/maybe9458/rustdeskNext/releases?per_page=10";
+    "https://api.github.com/repos/maybe9458/beamDesk/releases?per_page=10";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GithubUpdateCandidate {
@@ -3523,30 +3523,30 @@ mod tests {
             r#"[
               {{
                 "draft": false,
-                "html_url": "https://github.com/maybe9458/rustdeskNext/releases/tag/rustdesknext",
+                "html_url": "https://github.com/maybe9458/beamDesk/releases/tag/rustdesknext",
                 "assets": [
                   {{
                     "name": "rustdesk-2.0.1-aarch64.dmg",
                     "size": 1000,
-                    "browser_download_url": "https://github.com/maybe9458/rustdeskNext/releases/download/rustdesknext/rustdesk-2.0.1-aarch64.dmg",
+                    "browser_download_url": "https://github.com/maybe9458/beamDesk/releases/download/rustdesknext/rustdesk-2.0.1-aarch64.dmg",
                     "digest": "sha256:{sha}"
                   }},
                   {{
                     "name": "rustdesk-2.0.2-aarch64.dmg",
                     "size": 2000,
-                    "browser_download_url": "https://github.com/maybe9458/rustdeskNext/releases/download/rustdesknext/rustdesk-2.0.2-aarch64.dmg",
+                    "browser_download_url": "https://github.com/maybe9458/beamDesk/releases/download/rustdesknext/rustdesk-2.0.2-aarch64.dmg",
                     "digest": "sha256:{sha}"
                   }},
                   {{
                     "name": "rustdesk-2.0.3-x86_64.exe",
                     "size": 3000,
-                    "browser_download_url": "https://github.com/maybe9458/rustdeskNext/releases/download/rustdesknext/rustdesk-2.0.3-x86_64.exe",
+                    "browser_download_url": "https://github.com/maybe9458/beamDesk/releases/download/rustdesknext/rustdesk-2.0.3-x86_64.exe",
                     "digest": "sha256:{sha}"
                   }},
                   {{
                     "name": "rustdesk-2.0.2-x86_64.deb",
                     "size": 4000,
-                    "browser_download_url": "https://github.com/maybe9458/rustdeskNext/releases/download/rustdesknext/rustdesk-2.0.2-x86_64.deb",
+                    "browser_download_url": "https://github.com/maybe9458/beamDesk/releases/download/rustdesknext/rustdesk-2.0.2-x86_64.deb",
                     "digest": "sha256:{sha}"
                   }}
                 ]
@@ -3580,18 +3580,18 @@ mod tests {
             r#"[
               {{
                 "draft": false,
-                "html_url": "https://github.com/maybe9458/rustdeskNext/releases/tag/rustdesknext",
+                "html_url": "https://github.com/maybe9458/beamDesk/releases/tag/rustdesknext",
                 "assets": [
                   {{
                     "name": "rustdesk-2.0.6-universal.apk",
                     "size": 8000,
-                    "browser_download_url": "https://github.com/maybe9458/rustdeskNext/releases/download/rustdesknext/rustdesk-2.0.6-universal.apk",
+                    "browser_download_url": "https://github.com/maybe9458/beamDesk/releases/download/rustdesknext/rustdesk-2.0.6-universal.apk",
                     "digest": "sha256:{sha}"
                   }},
                   {{
                     "name": "rustdesk-2.0.6-aarch64.apk",
                     "size": 5000,
-                    "browser_download_url": "https://github.com/maybe9458/rustdeskNext/releases/download/rustdesknext/rustdesk-2.0.6-aarch64.apk",
+                    "browser_download_url": "https://github.com/maybe9458/beamDesk/releases/download/rustdesknext/rustdesk-2.0.6-aarch64.apk",
                     "digest": "sha256:{sha}"
                   }}
                 ]
@@ -3615,12 +3615,12 @@ mod tests {
             r#"[
               {{
                 "draft": false,
-                "html_url": "https://github.com/maybe9458/rustdeskNext/releases/tag/rustdesknext",
+                "html_url": "https://github.com/maybe9458/beamDesk/releases/tag/rustdesknext",
                 "assets": [
                   {{
                     "name": "beamdesk-2.0.7-aarch64.apk",
                     "size": 6000,
-                    "browser_download_url": "https://github.com/maybe9458/rustdeskNext/releases/download/rustdesknext/beamdesk-2.0.7-aarch64.apk",
+                    "browser_download_url": "https://github.com/maybe9458/beamDesk/releases/download/rustdesknext/beamdesk-2.0.7-aarch64.apk",
                     "digest": "sha256:{sha}"
                   }}
                 ]

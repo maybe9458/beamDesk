@@ -275,9 +275,9 @@ mod tests {
         );
 
         let next_file = get_update_download_file_from_url(
-            "https://github.com/maybe9458/rustdeskNext/releases/download/rustdesknext/rustdesk-2.0.2-aarch64.dmg",
+            "https://github.com/maybe9458/beamDesk/releases/download/rustdesknext/rustdesk-2.0.2-aarch64.dmg",
         )
-        .expect("valid rustdeskNext GitHub release asset URL");
+        .expect("valid beamDesk GitHub release asset URL");
         assert_eq!(
             next_file.file_name().and_then(|name| name.to_str()),
             Some("rustdesk-2.0.2-aarch64.dmg")

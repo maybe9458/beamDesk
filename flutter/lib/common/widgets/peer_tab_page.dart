@@ -168,7 +168,8 @@ class _PeerTabPageState extends State<PeerTabPage>
               height: 35,
               padding: EdgeInsets.symmetric(horizontal: useLabels ? 9 : 6),
               alignment: Alignment.center,
-              decoration: (!useLabels && hover.value && !selected)
+              // Read hover.value first so Obx always tracks it even when selected with labels.
+              decoration: (hover.value && !useLabels && !selected)
                   ? BoxDecoration(
                       color: _toolbarHoverColor,
                       borderRadius: BorderRadius.circular(6),
@@ -253,7 +254,8 @@ class _PeerTabPageState extends State<PeerTabPage>
                         padding:
                             EdgeInsets.symmetric(horizontal: useLabels ? 9 : 6),
                         alignment: Alignment.center,
-                        decoration: (!useLabels && hover.value && !selected)
+                        // Read hover.value first so Obx always tracks it even when selected with labels.
+                        decoration: (hover.value && !useLabels && !selected)
                             ? BoxDecoration(
                                 color: _toolbarHoverColor,
                                 borderRadius: BorderRadius.circular(6),

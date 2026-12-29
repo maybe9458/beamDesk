@@ -40,6 +40,14 @@ void main() {
       await tester
           .tap(width > 400 ? find.text('Connect') : find.byTooltip('Connect'));
       expect(connected, '123 456 789');
+      final fieldSize = tester.getSize(find.byType(TextField));
+      final buttonSize = tester.getSize(find.descendant(
+        of: find.byType(BeaconConnectBar),
+        matching: find.byWidgetPredicate(
+          (w) => w is Material && w.color == beaconBlue,
+        ),
+      ));
+      expect(buttonSize.height, fieldSize.height);
     });
   }
 

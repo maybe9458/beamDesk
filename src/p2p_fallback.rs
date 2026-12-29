@@ -2,6 +2,7 @@ use crate::{
     client::Client,
     decode_id_pk, encode64, get_rs_pk,
     kcp_stream::KcpStream,
+    p2p_mux::{MuxSession, MUX_CLIENT_HELLO, MUX_SERVER_ACK},
     server::{self, ServerPtr},
 };
 use hbb_common::{
@@ -13,16 +14,18 @@ use hbb_common::{
     sysinfo::{Pid, ProcessRefreshKind, System},
     tokio::{
         self,
-        io::{AsyncBufReadExt, BufReader},
+        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
         net::{TcpListener, TcpStream},
         process::{Child, Command},
-        sync::Notify,
+        runtime::Handle,
+        sync::{Mutex as TokioMutex, Notify},
         time::{sleep, timeout},
     },
     ResultType, Stream,
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    any::Any,
     collections::{HashMap, HashSet, VecDeque},
     fs::{self, OpenOptions},
     io::Write,
@@ -30,8 +33,8 @@ use std::{
     path::PathBuf,
     process::Stdio,
     sync::{
-        atomic::{AtomicI32, AtomicU64, AtomicU8, Ordering},
-        mpsc, Arc, Mutex as StdMutex, Once, OnceLock,
+        atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, AtomicUsize, Ordering},
+        mpsc, Arc, Mutex as StdMutex, Once, OnceLock, Weak,
     },
     time::{Duration, Instant as StdInstant, SystemTime, UNIX_EPOCH},
 };
@@ -43,6 +46,9 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const PROCESS_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 const STALE_CLEANUP_MIN_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_CONNECT_ATTEMPTS: usize = 2;
+const SHARED_TUNNEL_IDLE_GRACE: Duration = Duration::from_secs(30);
+const SERVER_MUX_PEEK_TIMEOUT: Duration = Duration::from_millis(800);
+const LEGACY_NON_MUX_TTL: Duration = Duration::from_secs(600);
 const DIAG_LOG_FILENAME: &str = "nextp2p-diag.log";
 const DIAG_MAX_FILE_BYTES: usize = 256 * 1024;
 const DIAG_KEEP_FILE_BYTES: usize = 128 * 1024;
@@ -109,13 +115,24 @@ impl std::fmt::Display for Nat4MultiqueueRetryableError {
 
 impl std::error::Error for Nat4MultiqueueRetryableError {}
 
+#[derive(Debug)]
+struct LegacyPeerFallbackError;
+
+impl std::fmt::Display for LegacyPeerFallbackError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NextP2P peer does not support multiplexed tunnel")
+    }
+}
+
+impl std::error::Error for LegacyPeerFallbackError {}
+
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 struct Device {
     id: String,
     key: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Offer {
     offer_id: String,
     session_secret: String,
@@ -157,6 +174,11 @@ static ACTIVE_CHILDREN: OnceLock<StdMutex<HashSet<u32>>> = OnceLock::new();
 static LAST_STALE_CLEANUP: OnceLock<StdMutex<Option<StdInstant>>> = OnceLock::new();
 static PENDING_INCOMING: OnceLock<StdMutex<HashMap<String, (String, Arc<Notify>)>>> =
     OnceLock::new();
+static SHARED_TUNNELS: OnceLock<StdMutex<HashMap<String, Arc<SharedTunnel>>>> = OnceLock::new();
+static PEER_CONNECT_LOCKS: OnceLock<StdMutex<HashMap<String, Arc<TokioMutex<()>>>>> =
+    OnceLock::new();
+static LEGACY_NON_MUX_PEERS: OnceLock<StdMutex<HashMap<String, StdInstant>>> = OnceLock::new();
+static MUX_RT: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
 static DIAG_RING: OnceLock<StdMutex<VecDeque<String>>> = OnceLock::new();
 static DIAG_WRITER: OnceLock<Option<mpsc::SyncSender<DiagWriterMsg>>> = OnceLock::new();
 static SHUTDOWN_HOOK: Once = Once::new();
@@ -425,7 +447,230 @@ extern "C" fn kill_active_children_on_exit() {
 pub(crate) fn on_network_changed() {
     NETWORK_GEN.fetch_add(1, Ordering::AcqRel);
     NETWORK_NOTIFY.notify_waiters();
+    close_idle_shared_tunnels();
     refresh_local_nat_type();
+}
+
+// Dedicated I/O runtime for shared NextP2P mux tunnels so a tunnel survives
+// when the session that first created it closes its own current_thread runtime.
+fn mux_rt_handle() -> ResultType<Handle> {
+    MUX_RT
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("nextp2p-mux-io")
+                .enable_all()
+                .build()
+                .map_err(|err| log::error!("failed to build NextP2P mux runtime: {err}"))
+                .ok()
+        })
+        .as_ref()
+        .map(|rt| rt.handle().clone())
+        .ok_or_else(|| anyhow!("NextP2P mux runtime unavailable"))
+}
+
+fn shared_tunnels() -> &'static StdMutex<HashMap<String, Arc<SharedTunnel>>> {
+    SHARED_TUNNELS.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+fn peer_connect_lock(peer: &str) -> Arc<TokioMutex<()>> {
+    let mut map = PEER_CONNECT_LOCKS
+        .get_or_init(|| StdMutex::new(HashMap::new()))
+        .lock()
+        .unwrap();
+    if let Some(lock) = map.get(peer) {
+        return lock.clone();
+    }
+    let lock = Arc::new(TokioMutex::new(()));
+    map.insert(peer.to_owned(), lock.clone());
+    lock
+}
+
+fn is_legacy_non_mux(peer: &str) -> bool {
+    let mut map = LEGACY_NON_MUX_PEERS
+        .get_or_init(|| StdMutex::new(HashMap::new()))
+        .lock()
+        .unwrap();
+    if let Some(when) = map.get(peer) {
+        if when.elapsed() < LEGACY_NON_MUX_TTL {
+            return true;
+        }
+        map.remove(peer);
+    }
+    false
+}
+
+fn mark_legacy_non_mux(peer: &str) {
+    LEGACY_NON_MUX_PEERS
+        .get_or_init(|| StdMutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .insert(peer.to_owned(), StdInstant::now());
+}
+
+fn evict_shared_tunnel(peer: &str, target: &Arc<SharedTunnel>) {
+    let mut map = shared_tunnels().lock().unwrap();
+    if map.get(peer).is_some_and(|cur| Arc::ptr_eq(cur, target)) {
+        map.remove(peer);
+    }
+}
+
+fn close_idle_shared_tunnels() {
+    let idle: Vec<Arc<SharedTunnel>> = {
+        let mut map = shared_tunnels().lock().unwrap();
+        let keys: Vec<String> = map
+            .iter()
+            .filter(|(_, t)| t.active_streams.load(Ordering::Acquire) == 0 || t.is_closed())
+            .map(|(k, _)| k.clone())
+            .collect();
+        keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+    };
+    for tunnel in idle {
+        tunnel.close();
+    }
+}
+
+struct SharedTunnel {
+    rt: Handle,
+    peer_id: String,
+    signed_peer: Vec<u8>,
+    rendezvous_server: String,
+    label: &'static str,
+    mux: Arc<MuxSession>,
+    process: StdMutex<Option<FallbackProcess>>,
+    active_streams: AtomicUsize,
+    idle_cancel: Notify,
+    closed: AtomicBool,
+}
+
+impl SharedTunnel {
+    fn new(
+        rt: Handle,
+        peer_id: String,
+        signed_peer: Vec<u8>,
+        rendezvous_server: String,
+        label: &'static str,
+        process: FallbackProcess,
+        transport: TcpStream,
+    ) -> Arc<Self> {
+        Arc::new_cyclic(|weak: &Weak<Self>| {
+            let weak_cb = weak.clone();
+            let peer_cb = peer_id.clone();
+            let mux = MuxSession::start_client(
+                rt.clone(),
+                transport,
+                Some(Box::new(move || {
+                    if let Some(tunnel) = weak_cb.upgrade() {
+                        tunnel.on_mux_closed();
+                    } else {
+                        let mut map = shared_tunnels().lock().unwrap();
+                        if map.get(&peer_cb).is_some_and(|cur| cur.is_closed()) {
+                            map.remove(&peer_cb);
+                        }
+                    }
+                })),
+            );
+            Self {
+                rt,
+                peer_id,
+                signed_peer,
+                rendezvous_server,
+                label,
+                mux,
+                process: StdMutex::new(Some(process)),
+                active_streams: AtomicUsize::new(0),
+                idle_cancel: Notify::new(),
+                closed: AtomicBool::new(false),
+            }
+        })
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire) || self.mux.is_closed()
+    }
+
+    fn on_mux_closed(self: &Arc<Self>) {
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.idle_cancel.notify_waiters();
+        evict_shared_tunnel(&self.peer_id, self);
+        if let Some(process) = self.process.lock().unwrap().take() {
+            self.rt.spawn(async move {
+                process.shutdown().await;
+            });
+        }
+    }
+
+    fn close(self: &Arc<Self>) {
+        self.mux.close();
+        self.on_mux_closed();
+    }
+
+    fn acquire_lease(self: &Arc<Self>) -> TunnelStreamLease {
+        self.active_streams.fetch_add(1, Ordering::AcqRel);
+        self.idle_cancel.notify_waiters();
+        TunnelStreamLease(self.clone())
+    }
+
+    async fn open_secured_stream(
+        self: &Arc<Self>,
+        peer: &str,
+        key: &str,
+    ) -> ResultType<(Stream, Option<Vec<u8>>)> {
+        if self.is_closed() {
+            bail!("Shared NextP2P tunnel is closed");
+        }
+        let lease: Arc<dyn Any + Send + Sync> = Arc::new(self.acquire_lease());
+        let tcp = self.mux.open_stream(Some(lease)).await?;
+        let addr = tcp.local_addr()?;
+        let mut stream = Stream::from(tcp, addr);
+        let effective_key = if key.is_empty() {
+            config::RS_PUB_KEY
+        } else {
+            key
+        };
+        let pk =
+            Client::secure_connection(peer, self.signed_peer.clone(), effective_key, &mut stream)
+                .await?;
+        if !stream.is_secured() || pk.is_none() {
+            return Err(FatalConnectError("NextP2P peer authentication failed".to_owned()).into());
+        }
+        Ok((stream, pk))
+    }
+}
+
+struct TunnelStreamLease(Arc<SharedTunnel>);
+
+impl Drop for TunnelStreamLease {
+    fn drop(&mut self) {
+        let prev = self.0.active_streams.fetch_sub(1, Ordering::AcqRel);
+        if prev == 1 && !self.0.is_closed() {
+            let tunnel = self.0.clone();
+            tunnel.rt.spawn(async move {
+                let cancel = tunnel.idle_cancel.notified();
+                if tunnel.active_streams.load(Ordering::Acquire) > 0 || tunnel.is_closed() {
+                    return;
+                }
+                tokio::select! {
+                    _ = cancel => {}
+                    _ = sleep(SHARED_TUNNEL_IDLE_GRACE) => {
+                        if tunnel.active_streams.load(Ordering::Acquire) == 0 && !tunnel.is_closed()
+                        {
+                            diag_record(
+                                "pool",
+                                format!(
+                                    "closing idle shared NextP2P tunnel for peer={}",
+                                    tunnel.peer_id
+                                ),
+                            );
+                            tunnel.close();
+                        }
+                    }
+                }
+            });
+        }
+    }
 }
 
 pub(crate) struct FallbackProcess {
@@ -978,6 +1223,71 @@ fn is_hex(value: &str, length: usize) -> bool {
     value.len() == length && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+async fn try_open_from_pool(
+    peer: &str,
+    key: &str,
+) -> Option<(Option<FallbackProcess>, ConnectionResult)> {
+    let tunnel = {
+        let map = shared_tunnels().lock().unwrap();
+        map.get(peer).cloned()
+    }?;
+    if tunnel.is_closed() {
+        evict_shared_tunnel(peer, &tunnel);
+        return None;
+    }
+    match tunnel.open_secured_stream(peer, key).await {
+        Ok((stream, pk)) => {
+            diag_record(
+                "pool",
+                format!(
+                    "reused shared NextP2P tunnel for peer={peer} label={} active={}",
+                    tunnel.label,
+                    tunnel.active_streams.load(Ordering::Acquire)
+                ),
+            );
+            Some((
+                None,
+                Ok((
+                    (stream, true, pk, None, tunnel.label),
+                    (0, tunnel.rendezvous_server.clone()),
+                )),
+            ))
+        }
+        Err(err) => {
+            diag_record(
+                "pool",
+                format!("cached NextP2P tunnel for peer={peer} failed ({err:#}); evicting"),
+            );
+            tunnel.close();
+            None
+        }
+    }
+}
+
+pub(crate) async fn try_reuse_tunnel(
+    peer: &str,
+    key: &str,
+) -> Option<(Option<FallbackProcess>, ConnectionResult)> {
+    if Config::is_proxy() || hbb_common::is_ip_str(peer) {
+        return None;
+    }
+    if let Some(reused) = try_open_from_pool(peer, key).await {
+        return Some(reused);
+    }
+    // If another session is already establishing a NextP2P tunnel to this peer,
+    // wait for it rather than starting a redundant native or NextP2P punch.
+    let lock = peer_connect_lock(peer);
+    if lock.try_lock().is_err() {
+        diag_record(
+            "pool",
+            format!("waiting for in-flight NextP2P tunnel to peer={peer}"),
+        );
+        let _guard = lock.lock().await;
+        return try_open_from_pool(peer, key).await;
+    }
+    None
+}
+
 pub(crate) async fn after_native_attempt(
     peer: &str,
     key: &str,
@@ -1025,6 +1335,13 @@ pub(crate) async fn after_native_attempt(
         );
         return (None, result);
     }
+
+    let lock = peer_connect_lock(peer);
+    let _connect_guard = lock.lock().await;
+    if let Some(reused) = try_open_from_pool(peer, effective_key).await {
+        return reused;
+    }
+
     diag_record(
         "fallback",
         format!(
@@ -1037,14 +1354,21 @@ pub(crate) async fn after_native_attempt(
         id,
         key: encode64(public),
     };
-    match connect(target, effective_key, &native.signed_peer).await {
+    match connect(
+        target,
+        effective_key,
+        &native.signed_peer,
+        &native.rendezvous_server,
+    )
+    .await
+    {
         Ok((process, stream, pk, label)) => {
             diag_record(
                 "fallback",
                 format!("NextP2P connected to peer={peer} label={label}"),
             );
             (
-                Some(process),
+                process,
                 Ok((
                     (stream, true, pk, None, label),
                     (0, native.rendezvous_server.clone()),
@@ -1070,20 +1394,48 @@ async fn connect(
     target: Device,
     key: &str,
     signed_peer: &[u8],
-) -> ResultType<(FallbackProcess, Stream, Option<Vec<u8>>, &'static str)> {
+    rendezvous_server: &str,
+) -> ResultType<(Option<FallbackProcess>, Stream, Option<Vec<u8>>, &'static str)> {
     let coordinator = Coordinator::new()?;
     cleanup_stale_async(false).await;
-    for attempt in 1..=MAX_CONNECT_ATTEMPTS {
+    let mut legacy_retried = false;
+    let mut attempt = 1usize;
+    while attempt <= MAX_CONNECT_ATTEMPTS {
+        let try_mux = !is_legacy_non_mux(&target.id);
         diag_record(
             "connect",
-            format!("attempt {attempt}/{MAX_CONNECT_ATTEMPTS} target={}", target.id),
+            format!(
+                "attempt {attempt}/{MAX_CONNECT_ATTEMPTS} target={} mux={try_mux}",
+                target.id
+            ),
         );
-        match connect_once(&coordinator, &target, key, signed_peer).await {
+        match connect_once(
+            &coordinator,
+            &target,
+            key,
+            signed_peer,
+            rendezvous_server,
+            try_mux,
+        )
+        .await
+        {
             Ok(conn) => return Ok(conn),
+            Err(err) if err.is::<LegacyPeerFallbackError>() && !legacy_retried => {
+                legacy_retried = true;
+                diag_record(
+                    "connect",
+                    format!(
+                        "peer={} does not support mux; retrying in legacy mode",
+                        target.id
+                    ),
+                );
+                continue;
+            }
             Err(err)
                 if !err.is::<FatalConnectError>()
                     && !err.is::<Nat4MultiqueueRetryableError>()
-                    && attempt < MAX_CONNECT_ATTEMPTS => {
+                    && attempt < MAX_CONNECT_ATTEMPTS =>
+            {
                 diag_record(
                     "connect",
                     format!(
@@ -1096,6 +1448,7 @@ async fn connect(
                 );
                 cleanup_stale_async(true).await;
                 sleep(CONNECT_RETRY_DELAY).await;
+                attempt += 1;
             }
             Err(err) => {
                 diag_record(
@@ -1109,12 +1462,23 @@ async fn connect(
     bail!("Connection failed")
 }
 
+enum MuxTransportOutcome {
+    Muxed {
+        process: FallbackProcess,
+        stream: TcpStream,
+        label: &'static str,
+    },
+    LegacyPeerDetected,
+}
+
 async fn connect_once(
     coordinator: &Coordinator,
     target: &Device,
     key: &str,
     signed_peer: &[u8],
-) -> ResultType<(FallbackProcess, Stream, Option<Vec<u8>>, &'static str)> {
+    rendezvous_server: &str,
+    try_mux: bool,
+) -> ResultType<(Option<FallbackProcess>, Stream, Option<Vec<u8>>, &'static str)> {
     let offer: Offer = coordinator
         .request("connect", serde_json::json!({"target": target}))
         .await
@@ -1134,6 +1498,62 @@ async fn connect_once(
     {
         return Err(FatalConnectError("NextP2P session identity mismatch".to_owned()).into());
     }
+
+    if try_mux {
+        if let Ok(rt) = mux_rt_handle() {
+            let coord_cloned = coordinator.clone();
+            let offer_cloned = offer.clone();
+            let outcome = rt
+                .spawn(async move { connect_transport_mux(&coord_cloned, &offer_cloned).await })
+                .await
+                .map_err(|err| anyhow!("NextP2P mux setup task failed: {err}"))??;
+            match outcome {
+                MuxTransportOutcome::LegacyPeerDetected => {
+                    mark_legacy_non_mux(&target.id);
+                    return Err(LegacyPeerFallbackError.into());
+                }
+                MuxTransportOutcome::Muxed {
+                    process,
+                    stream: transport,
+                    label,
+                } => {
+                    let tunnel = SharedTunnel::new(
+                        rt,
+                        target.id.clone(),
+                        signed_peer.to_vec(),
+                        rendezvous_server.to_owned(),
+                        label,
+                        process,
+                        transport,
+                    );
+                    match tunnel.open_secured_stream(&target.id, key).await {
+                        Ok((stream, pk)) => {
+                            let previous = {
+                                let mut map = shared_tunnels().lock().unwrap();
+                                map.insert(target.id.clone(), tunnel.clone())
+                            };
+                            if let Some(prev) = previous {
+                                prev.close();
+                            }
+                            diag_record(
+                                "pool",
+                                format!(
+                                    "established shared NextP2P mux tunnel for peer={} label={label}",
+                                    target.id
+                                ),
+                            );
+                            return Ok((None, stream, pk, label));
+                        }
+                        Err(err) => {
+                            tunnel.close();
+                            return Err(err);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let (process, transport, label) = connect_transport(coordinator, &offer).await?;
     let secured = async {
         transport.set_nodelay(true)?;
@@ -1148,7 +1568,7 @@ async fn connect_once(
     }
     .await;
     match secured {
-        Ok((stream, pk)) => Ok((process, stream, pk, label)),
+        Ok((stream, pk)) => Ok((Some(process), stream, pk, label)),
         Err(err) => {
             process.shutdown().await;
             Err(err)
@@ -1156,10 +1576,51 @@ async fn connect_once(
     }
 }
 
-async fn connect_transport(
+async fn connect_transport_mux(
     coordinator: &Coordinator,
     offer: &Offer,
-) -> ResultType<(FallbackProcess, TcpStream, &'static str)> {
+) -> ResultType<MuxTransportOutcome> {
+    let (process, local_addr, label) = launch_connect_helper(coordinator, offer).await?;
+    match timeout(HANDSHAKE_TIMEOUT, negotiate_client_mux(local_addr)).await {
+        Ok(Ok(Some(stream))) => Ok(MuxTransportOutcome::Muxed {
+            process,
+            stream,
+            label,
+        }),
+        Ok(Ok(None)) => {
+            process.shutdown().await;
+            Ok(MuxTransportOutcome::LegacyPeerDetected)
+        }
+        Ok(Err(err)) => {
+            diag_record(
+                "connect",
+                format!(
+                    "mux handshake failed offer={}..: {err:#}",
+                    short_id(&offer.offer_id)
+                ),
+            );
+            process.shutdown().await;
+            Err(err)
+        }
+        Err(_) => {
+            diag_record(
+                "connect",
+                format!(
+                    "mux handshake timed out after {}s offer={}..",
+                    HANDSHAKE_TIMEOUT.as_secs(),
+                    short_id(&offer.offer_id)
+                ),
+            );
+            process.shutdown().await;
+            bail!("NextP2P mux handshake timed out")
+        }
+    }
+}
+
+async fn launch_connect_helper(
+    coordinator: &Coordinator,
+    offer: &Offer,
+) -> ResultType<(FallbackProcess, SocketAddr, &'static str)> {
     let mut process = coordinator.launch("connect", offer, &["--listen", "127.0.0.1:0"], true)?;
     let stdout = process
         .take_stdout()
@@ -1231,7 +1692,14 @@ async fn connect_transport(
             bail!("NextP2P did not establish a direct tunnel in time");
         }
     };
+    Ok((process, local_addr, label))
+}
 
+async fn connect_transport(
+    coordinator: &Coordinator,
+    offer: &Offer,
+) -> ResultType<(FallbackProcess, TcpStream, &'static str)> {
+    let (process, local_addr, label) = launch_connect_helper(coordinator, offer).await?;
     match timeout(HANDSHAKE_TIMEOUT, wait_for_forwarded_handshake(local_addr)).await {
         Ok(Ok(stream)) => Ok((process, stream, label)),
         Ok(Err(err)) => {
@@ -1257,6 +1725,46 @@ async fn connect_transport(
             process.shutdown().await;
             bail!("NextP2P forwarded handshake timed out")
         }
+    }
+}
+
+async fn negotiate_client_mux(local: SocketAddr) -> ResultType<Option<TcpStream>> {
+    let mut stream = TcpStream::connect(local).await?;
+    let _ = stream.set_nodelay(true);
+    stream.write_all(&MUX_CLIENT_HELLO).await?;
+    let mut first = [0u8; 1];
+    if stream.peek(&mut first).await? == 0 {
+        bail!("NextP2P closed the connection before the peer responded");
+    }
+    if first[0] != MUX_SERVER_ACK[0] {
+        return Ok(None);
+    }
+    let mut ack = [0u8; 8];
+    stream.read_exact(&mut ack).await?;
+    if ack != MUX_SERVER_ACK {
+        bail!("Unexpected NextP2P mux acknowledgement");
+    }
+    Ok(Some(stream))
+}
+
+async fn negotiate_server_mux(stream: &mut TcpStream) -> ResultType<bool> {
+    let mut first = [0u8; 1];
+    match timeout(SERVER_MUX_PEEK_TIMEOUT, stream.peek(&mut first)).await {
+        Ok(Ok(0)) => bail!("NextP2P peer closed before handshake"),
+        Ok(Ok(_)) if first[0] == MUX_CLIENT_HELLO[0] => {
+            let mut hello = [0u8; 8];
+            timeout(HANDSHAKE_TIMEOUT, stream.read_exact(&mut hello))
+                .await
+                .map_err(|_| anyhow!("NextP2P mux hello timed out"))??;
+            if hello != MUX_CLIENT_HELLO {
+                bail!("Invalid NextP2P mux hello");
+            }
+            stream.write_all(&MUX_SERVER_ACK).await?;
+            Ok(true)
+        }
+        Ok(Ok(_)) => Ok(false),
+        Ok(Err(err)) => Err(err.into()),
+        Err(_) => Ok(false),
     }
 }
 
@@ -1476,7 +1984,43 @@ async fn receive_offer(
         if !accepts_incoming() {
             bail!("NextP2P incoming connection is disabled");
         }
+        let mut stream = stream;
         stream.set_nodelay(true)?;
+        if negotiate_server_mux(&mut stream).await? {
+            diag_record(
+                "accept",
+                format!(
+                    "mux tunnel active offer={}.. initiator={}",
+                    short_id(&offer.offer_id),
+                    offer.initiator.id
+                ),
+            );
+            let (mux, mut incoming) = MuxSession::start_server(stream);
+            while let Some(sub_stream) = incoming.recv().await {
+                if !accepts_incoming() {
+                    mux.close();
+                    break;
+                }
+                let server = server.clone();
+                let sub_local = sub_stream.local_addr().unwrap_or(local_addr);
+                tokio::spawn(async move {
+                    let _ = sub_stream.set_nodelay(true);
+                    if let Err(err) = server::create_tcp_connection(
+                        server,
+                        Stream::from(sub_stream, sub_local),
+                        remote,
+                        true,
+                        Default::default(),
+                    )
+                    .await
+                    {
+                        log::trace!("NextP2P mux sub-session ended: {err:#}");
+                    }
+                });
+            }
+            mux.wait_closed().await;
+            return Ok(());
+        }
         server::create_tcp_connection(
             server,
             Stream::from(stream, local_addr),
@@ -1647,9 +2191,15 @@ fn nat_label(udp_nat: i32) -> &'static str {
 mod tests {
     use super::{
         extract_lib_dir_from_proc_maps, find_stale_nextp2p_pids, is_rustdesk_nextp2p_process,
-        nat_label, trim_to_tail_lines, udp_nat_from_probe, HelperEvent, ProcessSnapshot,
+        nat_label, negotiate_client_mux, negotiate_server_mux, trim_to_tail_lines,
+        udp_nat_from_probe, HelperEvent, ProcessSnapshot,
     };
-    use std::{collections::HashSet, path::PathBuf};
+    use hbb_common::tokio::{
+        self,
+        io::AsyncWriteExt,
+        net::{TcpListener, TcpStream},
+    };
+    use std::{collections::HashSet, net::Ipv4Addr, path::PathBuf};
 
     #[test]
     fn trims_diag_log_on_line_boundary() {
@@ -1742,5 +2292,46 @@ mod tests {
                 "/data/app/~~abc==/com.carriez.flutter_hbb-xyz==/lib/arm64"
             ))
         );
+    }
+
+    #[tokio::test]
+    async fn negotiates_mux_between_new_client_and_new_server() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            negotiate_server_mux(&mut stream).await.unwrap()
+        });
+        let client_res = negotiate_client_mux(addr).await.unwrap();
+        assert!(client_res.is_some());
+        assert!(server_task.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn detects_legacy_server_without_mux_support() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            // Simulate a legacy RustDesk SignedId frame (BytesCodec 2-byte length header).
+            stream.write_all(&[0x85, 0x01, 0x0a, 0x0b]).await.unwrap();
+        });
+        let client_res = negotiate_client_mux(addr).await.unwrap();
+        assert!(client_res.is_none());
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn allows_legacy_client_to_connect_to_new_server() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client_task = tokio::spawn(async move {
+            // Legacy client waits for server's SignedId without sending anything first.
+            let _stream = TcpStream::connect(addr).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+        });
+        let (mut server_stream, _) = listener.accept().await.unwrap();
+        assert!(!negotiate_server_mux(&mut server_stream).await.unwrap());
+        client_task.await.unwrap();
     }
 }

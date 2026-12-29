@@ -1360,7 +1360,7 @@ impl Client {
                 target_os = "linux",
                 target_os = "android"
             ))]
-            if conn_type == ConnType::DEFAULT_CONN && !interface.is_force_relay() {
+            if !interface.is_force_relay() {
                 return Err(crate::p2p_fallback::NativeDirectUnavailable {
                     signed_peer: signed_id_pk,
                     rendezvous_server: rendezvous_server.to_owned(),

@@ -70,6 +70,13 @@ mod updater;
     target_os = "android"
 ))]
 mod p2p_fallback;
+#[cfg(any(
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android"
+))]
+mod p2p_mux;
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 mod network_monitor;
 mod rustdesknext_defaults;

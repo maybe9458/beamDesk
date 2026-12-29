@@ -49,6 +49,7 @@ class _PeerCard extends StatefulWidget {
 class _PeerCardState extends State<_PeerCard>
     with AutomaticKeepAliveClientMixin {
   var _menuPos = RelativeRect.fill;
+  bool _hovered = false;
   final double _cardRadius = 16;
   final double _tileRadius = 5;
   final double _borderWidth = 2;
@@ -64,6 +65,7 @@ class _PeerCardState extends State<_PeerCard>
     final PeerTabModel peerTabModel = Provider.of(context);
     final peer = super.widget.peer;
     return GestureDetector(
+        behavior: HitTestBehavior.opaque,
         // Web card actions have their own semantics; preserve pointer double-clicks.
         excludeFromSemantics: isWebDesktop,
         onDoubleTap: peerTabModel.multiSelectionMode
@@ -76,6 +78,14 @@ class _PeerCardState extends State<_PeerCard>
             if (isMobile) {
               widget.connect(context, peer.id);
             } else {
+              FocusScope.of(context).unfocus();
+              peerTabModel.setActivePeerId(peer.id);
+              if (Get.isRegistered<IDTextEditingController>()) {
+                Get.find<IDTextEditingController>().id = peer.id;
+              }
+              if (Get.isRegistered<TextEditingController>()) {
+                Get.find<TextEditingController>().text = formatID(peer.id);
+              }
               peerTabModel.select(peer);
             }
           }
@@ -89,34 +99,36 @@ class _PeerCardState extends State<_PeerCard>
     return gestureDetector(child: _buildPeerTile(context, peer, null));
   }
 
-  Widget _buildLandscape() {
-    final peer = super.widget.peer;
-    var deco = Rx<BoxDecoration?>(
-      BoxDecoration(
-        border: Border.all(color: Colors.transparent, width: _borderWidth),
-        borderRadius: BorderRadius.circular(
-          peerCardUiType.value == PeerUiType.grid ? _cardRadius : _tileRadius,
-        ),
+  BoxDecoration _borderDecoration(BuildContext context, bool showBorder) {
+    return BoxDecoration(
+      border: Border.all(
+        color: showBorder
+            ? Theme.of(context).colorScheme.primary
+            : Colors.transparent,
+        width: _borderWidth,
       ),
+      borderRadius: BorderRadius.circular(
+        peerCardUiType.value == PeerUiType.grid ? _cardRadius : _tileRadius,
+      ),
+    );
+  }
+
+  Widget _buildLandscape() {
+    final peerTabModel = Provider.of<PeerTabModel>(context);
+    final peer = super.widget.peer;
+    final isActive =
+        !peerTabModel.multiSelectionMode && peerTabModel.activePeerId == peer.id;
+    var deco = Rx<BoxDecoration?>(
+      _borderDecoration(context, isActive || _hovered),
     );
     return MouseRegion(
       onEnter: (evt) {
-        deco.value = BoxDecoration(
-          border: Border.all(
-              color: Theme.of(context).colorScheme.primary,
-              width: _borderWidth),
-          borderRadius: BorderRadius.circular(
-            peerCardUiType.value == PeerUiType.grid ? _cardRadius : _tileRadius,
-          ),
-        );
+        _hovered = true;
+        deco.value = _borderDecoration(context, true);
       },
       onExit: (evt) {
-        deco.value = BoxDecoration(
-          border: Border.all(color: Colors.transparent, width: _borderWidth),
-          borderRadius: BorderRadius.circular(
-            peerCardUiType.value == PeerUiType.grid ? _cardRadius : _tileRadius,
-          ),
-        );
+        _hovered = false;
+        deco.value = _borderDecoration(context, isActive);
       },
       child: gestureDetector(
           child: Obx(() => peerCardUiType.value == PeerUiType.grid

@@ -76,7 +76,6 @@ class DesktopSettingPage extends StatefulWidget {
         bind.mainGetBuildinOption(key: kOptionHideNetworkSetting) != 'Y')
       SettingsTabKey.network,
     if (!bind.isIncomingOnly()) SettingsTabKey.display,
-    if (!bind.isDisableAccount()) SettingsTabKey.account,
     if (isWindows &&
         !bind.isDisableSettings() &&
         bind.mainGetBuildinOption(key: kOptionHideRemotePrinterSetting) != 'Y')
@@ -384,27 +383,24 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
 
   Widget _header(BuildContext context) {
     return Padding(
-      padding: EdgeInsets.fromLTRB(isWeb ? 6 : 16, 18, 16, 12),
+      padding: const EdgeInsets.fromLTRB(12, 16, 16, 12),
       child: Row(
         children: [
-          if (isWeb)
-            IconButton(
-              onPressed: () {
+          BeaconIconButton(
+            icon: Icons.arrow_back_rounded,
+            tooltip: translate('Back'),
+            size: 18,
+            onPressed: () {
+              if (isWeb) {
                 if (Navigator.canPop(context)) {
                   Navigator.pop(context);
                 }
-              },
-              icon: const Icon(Icons.arrow_back, size: 18),
-            ),
-          Container(
-            width: 3,
-            height: 16,
-            decoration: BoxDecoration(
-              color: beaconBlue,
-              borderRadius: BorderRadius.circular(2),
-            ),
+              } else {
+                DesktopTabPage.onCloseSetting();
+              }
+            },
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
           Text(
             translate('Settings'),
             style: const TextStyle(

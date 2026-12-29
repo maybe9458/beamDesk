@@ -195,6 +195,12 @@ impl<T: InvokeUiSession> Remote<T> {
             ConnType::default()
         };
 
+        #[cfg(not(any(
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "android"
+        )))]
         let result = Client::start(
             &self.handler.get_id(),
             key,
@@ -209,8 +215,31 @@ impl<T: InvokeUiSession> Remote<T> {
             target_os = "linux",
             target_os = "android"
         ))]
-        let (mut fallback_process, result) =
-            crate::p2p_fallback::after_native_attempt(&self.handler.get_id(), key, result).await;
+        let (mut fallback_process, result) = {
+            let peer_id = self.handler.get_id();
+            let reused = if !hbb_common::config::is_incoming_only()
+                && !self.handler.is_force_relay()
+            {
+                self.handler.update_direct(None);
+                self.handler.update_received(false);
+                crate::p2p_fallback::try_reuse_tunnel(&peer_id, key).await
+            } else {
+                None
+            };
+            if let Some(reused) = reused {
+                reused
+            } else {
+                let result = Client::start(
+                    &peer_id,
+                    key,
+                    token,
+                    conn_type,
+                    self.handler.clone(),
+                )
+                .await;
+                crate::p2p_fallback::after_native_attempt(&peer_id, key, result).await
+            }
+        };
 
         match result {
             Ok(((mut peer, direct, pk, kcp, stream_type), (feedback, rendezvous_server))) => {

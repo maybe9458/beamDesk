@@ -223,7 +223,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     final model = gFFI.serverModel;
     final theme = Theme.of(context);
     final width = beaconSidebarWidth(context);
-    final label = theme.textTheme.bodyMedium?.copyWith(
+    final label = theme.textTheme.bodySmall?.copyWith(
+        fontSize: 12.5,
         color: theme.colorScheme.onSurface.withOpacity(.68));
     Future<void> copy(String text) async {
       await Clipboard.setData(ClipboardData(text: text));
@@ -240,14 +241,18 @@ class _DesktopHomePageState extends State<DesktopHomePage>
               alignment: Alignment.centerLeft,
               fit: BoxFit.scaleDown,
               child: SelectableText(value.text,
-                  style: const TextStyle(fontSize: 28,
+                  style: const TextStyle(
+                      fontSize: 25,
+                      height: 1.15,
                       fontWeight: FontWeight.w700)),
             ),
           ),
         ),
       ),
       IconButton(
-        iconSize: 19,
+        constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+        padding: EdgeInsets.zero,
+        iconSize: 18,
         tooltip: translate('Copy'),
         onPressed: () => copy(model.serverId.text),
         icon: const Icon(Icons.copy_outlined),
@@ -271,24 +276,24 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                 readOnly: true,
                 obscureText: available && !_showPassword,
                 decoration: const InputDecoration.collapsed(hintText: ''),
-                style: const TextStyle(fontSize: 19, letterSpacing: 2),
+                style: const TextStyle(fontSize: 17, letterSpacing: 2),
               ).workaroundFreezeLinuxMint(),
             ),
           ),
           if (available) ...[
             IconButton(
-              constraints: const BoxConstraints.tightFor(width: 34, height: 40),
+              constraints: const BoxConstraints.tightFor(width: 32, height: 32),
               padding: EdgeInsets.zero,
               tooltip: translate('One-time Password'),
-              iconSize: 20,
+              iconSize: 18,
               icon: Icon(_showPassword ? Icons.visibility_off_outlined : Icons.visibility_outlined),
               onPressed: () => setState(() => _showPassword = !_showPassword),
             ),
             IconButton(
-              constraints: const BoxConstraints.tightFor(width: 34, height: 40),
+              constraints: const BoxConstraints.tightFor(width: 32, height: 32),
               padding: EdgeInsets.zero,
               tooltip: translate('Refresh Password'),
-              iconSize: 21,
+              iconSize: 19,
               icon: const Icon(Icons.refresh),
               onPressed: () {
                 setState(() => _showPassword = false);
@@ -298,10 +303,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           ],
           if (!bind.isDisableSettings())
             IconButton(
-              constraints: const BoxConstraints.tightFor(width: 34, height: 40),
+              constraints: const BoxConstraints.tightFor(width: 32, height: 32),
               padding: EdgeInsets.zero,
               tooltip: translate('Change Password'),
-              iconSize: 17,
+              iconSize: 16,
               icon: const Icon(Icons.edit_outlined),
               onPressed: () => DesktopSettingPage.switch2page(SettingsTabKey.safety),
             ),
@@ -322,14 +327,16 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     buildPresetPasswordWarning(),
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 20, 16, 0),
+                      padding: const EdgeInsets.fromLTRB(20, 14, 16, 0),
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                         BeaconWordmark(appDisplayName),
-                        const SizedBox(height: 22),
+                        const SizedBox(height: 14),
                         Text(translate('ID'), style: label),
+                        const SizedBox(height: 2),
                         idBoard,
-                        const Divider(height: 26),
+                        const Divider(height: 16),
                         Text(translate('One-time Password'), style: label),
+                        const SizedBox(height: 2),
                         passwordBoard,
                       ]),
                     ),
@@ -785,7 +792,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 
   Widget buildInstallCard(String title, String content, String btnText,
       GestureTapCallback onPressed,
-      {double marginTop = 20.0,
+      {double marginTop = 12.0,
       String? help,
       String? link,
       bool? closeButton,
@@ -819,7 +826,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                 color: beaconBlue,
                 borderRadius: BorderRadius.circular(10),
               ),
-              padding: const EdgeInsets.all(14),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               child: Column(
                   mainAxisAlignment: MainAxisAlignment.start,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -831,8 +838,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                                 style: TextStyle(
                                     color: Colors.white,
                                     fontWeight: FontWeight.bold,
-                                    fontSize: 15),
-                              ).marginOnly(bottom: 6)),
+                                    fontSize: 14),
+                              ).marginOnly(bottom: 4)),
                             ]
                           : <Widget>[]) +
                       <Widget>[
@@ -840,11 +847,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                           Text(
                             translate(content),
                             style: TextStyle(
-                                height: 1.5,
+                                height: 1.35,
                                 color: Colors.white,
                                 fontWeight: FontWeight.normal,
-                                fontSize: 13),
-                          ).marginOnly(bottom: 20)
+                                fontSize: 12.5),
+                          ).marginOnly(bottom: 10)
                       ] +
                       (btnText.isNotEmpty
                           ? <Widget>[
@@ -852,14 +859,14 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
                                     FixedWidthButton(
-                                      width: 150,
-                                      padding: 8,
+                                      width: 136,
+                                      padding: 5,
                                       isOutline: true,
                                       text: translate(btnText),
                                       textColor: Colors.white,
                                       borderColor: Colors.white,
-                                      textSize: 20,
-                                      radius: 10,
+                                      textSize: 15,
+                                      radius: 8,
                                       onTap: onPressed,
                                     )
                                   ])
@@ -878,14 +885,14 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                                                 TextDecoration.underline,
                                             color: Colors.white,
                                             fontSize: 12),
-                                      )).marginOnly(top: 6)),
+                                      )).marginOnly(top: 4)),
                             ]
                           : <Widget>[]))),
         ),
         if (closeButton != null && closeButton == true)
           Positioned(
-            top: 18,
-            right: 0,
+            top: marginTop,
+            right: 12,
             child: IconButton(
               icon: Icon(
                 Icons.close,

@@ -92,6 +92,7 @@ pub async fn listen(
     // One tunnel per mapping; the listener drops it on its way out, and that
     // ends the tunnel.
     let tunnel = Tunnel::new();
+    let mut _legacy_fallbacks: Vec<FallbackGuard> = Vec::new();
     loop {
         tokio::select! {
             Ok((forward, addr)) = listener.accept() => {
@@ -109,7 +110,7 @@ pub async fn listen(
                         continue;
                     }
                     Claim::Claimed => {
-                        if establish_tunnel(&tunnel, &id, &password, &mut ui_receiver, &interface, forward, addr, key, token, is_rdp, &remote_host, remote_port).await {
+                        if establish_tunnel(&tunnel, &id, &password, &mut ui_receiver, &interface, forward, addr, key, token, is_rdp, &remote_host, remote_port, &mut _legacy_fallbacks).await {
                             break;
                         }
                         continue;
@@ -121,13 +122,14 @@ pub async fn listen(
                 let mut forward = Framed::new(forward, BytesCodec::new());
                 let mut close_port_forward = false;
                 match connect_and_login(&id, &password, &mut ui_receiver, interface.clone(), &mut forward, key, token, is_rdp, &mut close_port_forward, &remote_host, remote_port).await {
-                    Ok(Some((stream, kcp))) => {
+                    Ok(Some((stream, kcp, fallback))) => {
                         let interface = interface.clone();
                         tokio::spawn(async move {
                             let _kcp = kcp;
                             if let Err(err) = run_forward(forward, stream).await {
                                 interface.msgbox("error", "Error", &err.to_string(), "");
                             }
+                            shutdown_fallback(fallback).await;
                             log::info!("connection from {:?} closed", addr);
                        });
                     }
@@ -157,6 +159,92 @@ pub async fn listen(
     Ok(())
 }
 
+#[cfg(any(
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android"
+))]
+type FallbackGuard = Option<crate::p2p_fallback::FallbackProcess>;
+#[cfg(not(any(
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android"
+)))]
+type FallbackGuard = ();
+
+async fn shutdown_fallback(fallback: FallbackGuard) {
+    #[cfg(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android"
+    ))]
+    if let Some(process) = fallback {
+        process.shutdown().await;
+    }
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android"
+    )))]
+    let _ = fallback;
+}
+
+type ClientStartTuple = (
+    (
+        Stream,
+        bool,
+        Option<Vec<u8>>,
+        Option<crate::kcp_stream::KcpStream>,
+        &'static str,
+    ),
+    (i32, String),
+);
+
+async fn start_client_with_fallback(
+    id: &str,
+    key: &str,
+    token: &str,
+    conn_type: ConnType,
+    interface: impl Interface,
+) -> ResultType<(FallbackGuard, ClientStartTuple)> {
+    #[cfg(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android"
+    ))]
+    {
+        let reused = if !hbb_common::config::is_incoming_only() && !interface.is_force_relay() {
+            interface.update_direct(None);
+            interface.update_received(false);
+            crate::p2p_fallback::try_reuse_tunnel(id, key).await
+        } else {
+            None
+        };
+        let (fallback, res) = if let Some(reused) = reused {
+            reused
+        } else {
+            let res = Client::start(id, key, token, conn_type, interface).await;
+            crate::p2p_fallback::after_native_attempt(id, key, res).await
+        };
+        Ok((fallback, res?))
+    }
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android"
+    )))]
+    {
+        let res = Client::start(id, key, token, conn_type, interface).await?;
+        Ok(((), res))
+    }
+}
+
 async fn connect_and_login(
     id: &str,
     password: &str,
@@ -169,14 +257,14 @@ async fn connect_and_login(
     close_port_forward: &mut bool,
     remote_host: &str,
     remote_port: i32,
-) -> ResultType<Option<(Stream, Option<crate::kcp_stream::KcpStream>)>> {
+) -> ResultType<Option<(Stream, Option<crate::kcp_stream::KcpStream>, FallbackGuard)>> {
     let conn_type = if is_rdp {
         ConnType::RDP
     } else {
         ConnType::PORT_FORWARD
     };
-    let ((mut stream, direct, pk, kcp, _stream_type), (feedback, rendezvous_server)) =
-        Client::start(id, key, token, conn_type, interface.clone()).await?;
+    let (fallback, ((mut stream, direct, pk, kcp, _stream_type), (feedback, rendezvous_server))) =
+        start_client_with_fallback(id, key, token, conn_type, interface.clone()).await?;
     let mut trust = crate::trusted_devices::client::Session::new(
         &interface.get_lch().read().unwrap(), stream.is_secured(), pk.as_deref())?;
     interface.update_direct(Some(direct));
@@ -269,7 +357,7 @@ async fn connect_and_login(
     if !buffer.is_empty() {
         allow_err!(stream.send_bytes(buffer.into()).await);
     }
-    Ok(Some((stream, kcp)))
+    Ok(Some((stream, kcp, fallback)))
 }
 
 
@@ -370,11 +458,13 @@ async fn establish_tunnel(
     is_rdp: bool,
     remote_host: &str,
     remote_port: i32,
+    legacy_fallbacks: &mut Vec<FallbackGuard>,
 ) -> bool {
     let mut forward = Framed::new(forward, BytesCodec::new());
     let mut close_port_forward = false;
     match connect_and_login_mux(id, password, ui_receiver, interface.clone(), &mut forward, key, token, is_rdp, &mut close_port_forward, remote_host, remote_port).await {
         Ok(Some(outcome)) if outcome.mux => {
+            legacy_fallbacks.push(outcome.fallback);
             let handle = tunnel.set_muxed(outcome.stream, outcome.kcp, interface.clone());
             if !outcome.local_eof {
                 let (socket, prebuf) = take_socket(forward, outcome.prebuf);
@@ -428,8 +518,8 @@ async fn connect_and_login_mux(
     } else {
         ConnType::PORT_FORWARD
     };
-    let ((mut stream, direct, pk, kcp, _stream_type), (feedback, rendezvous_server)) =
-        Client::start(id, key, token, conn_type, interface.clone()).await?;
+    let (fallback, ((mut stream, direct, pk, kcp, _stream_type), (feedback, rendezvous_server))) =
+        start_client_with_fallback(id, key, token, conn_type, interface.clone()).await?;
     let mut trust = crate::trusted_devices::client::Session::new(
         &interface.get_lch().read().unwrap(), stream.is_secured(), pk.as_deref())?;
     interface.update_direct(Some(direct));
@@ -527,6 +617,7 @@ async fn connect_and_login_mux(
     Ok(Some(LoginOutcome {
         stream,
         kcp,
+        fallback,
         mux,
         prebuf: buffer,
         local_eof,
@@ -543,6 +634,7 @@ fn run_legacy(
     let mut stream = outcome.stream;
     let prebuf = outcome.prebuf;
     let kcp = outcome.kcp;
+    let fallback = outcome.fallback;
     tokio::spawn(async move {
         let _kcp = kcp;
         stream.set_raw();
@@ -552,6 +644,7 @@ fn run_legacy(
         if let Err(err) = run_forward(forward, stream).await {
             interface.msgbox("error", "Error", &err.to_string(), "");
         }
+        shutdown_fallback(fallback).await;
         log::info!("connection from {:?} closed", addr);
     });
 }
@@ -560,6 +653,7 @@ struct LoginOutcome {
     stream: Stream,
     // Drives a KCP stream's UDP I/O; dropping it kills the stream.
     kcp: Option<crate::kcp_stream::KcpStream>,
+    fallback: FallbackGuard,
     mux: bool,
     prebuf: Vec<u8>,
     local_eof: bool,
