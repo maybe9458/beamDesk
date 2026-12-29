@@ -647,7 +647,7 @@ impl Drop for TunnelStreamLease {
         let prev = self.0.active_streams.fetch_sub(1, Ordering::AcqRel);
         if prev == 1 && !self.0.is_closed() {
             let tunnel = self.0.clone();
-            tunnel.rt.spawn(async move {
+            self.0.rt.spawn(async move {
                 let cancel = tunnel.idle_cancel.notified();
                 if tunnel.active_streams.load(Ordering::Acquire) > 0 || tunnel.is_closed() {
                     return;
