@@ -674,6 +674,11 @@ mod tunnel {
             Some(message)
         }
 
+        pub async fn wait_closed(&self) {
+            let mut rx = self.teardown.subscribe();
+            let _ = rx.wait_for(|closed| *closed).await;
+        }
+
         fn close_all(&self) {
             self.channels.lock().unwrap().clear();
             // Not `send`: with no channel live it stores nothing, and one

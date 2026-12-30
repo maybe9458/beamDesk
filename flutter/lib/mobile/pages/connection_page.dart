@@ -13,6 +13,7 @@ import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../../common.dart';
 import '../../common/widgets/beacon_home.dart';
+import '../../common/widgets/login.dart';
 import '../../common/widgets/peer_tab_page.dart';
 import '../../common/widgets/autocomplete.dart';
 import '../../consts.dart';
@@ -82,18 +83,12 @@ class _ConnectionPageState extends State<ConnectionPage> {
   @override
   Widget build(BuildContext context) {
     Provider.of<FfiModel>(context);
-    return CustomScrollView(
-      slivers: [
-        SliverList(
-            delegate: SliverChildListDelegate([
-          if (!bind.isCustomClient() && !isIOS)
-            Obx(() => _buildUpdateUI(stateGlobal.updateUrl.value)),
-          _buildRemoteIDTextField(),
-        ])),
-        SliverFillRemaining(
-          hasScrollBody: true,
-          child: PeerTabPage(),
-        )
+    return Column(
+      children: [
+        if (!bind.isCustomClient() && !isIOS)
+          Obx(() => _buildUpdateUI(stateGlobal.updateUrl.value)),
+        _buildRemoteIDTextField(),
+        Expanded(child: PeerTabPage()),
       ],
     ).marginOnly(top: 2, left: 10, right: 10);
   }
@@ -206,7 +201,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
         return AutoSizeTextField(
           controller: fieldTextEditingController,
           focusNode: fieldFocusNode,
-          minFontSize: 18,
+          minFontSize: 14,
           autocorrect: false,
           enableSuggestions: false,
           keyboardType: TextInputType.visiblePassword,
@@ -214,24 +209,26 @@ class _ConnectionPageState extends State<ConnectionPage> {
           onChanged: (String text) {
             _idController.id = text;
           },
-          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
+          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w500),
           decoration: InputDecoration(
             hintText: translate('Enter Remote ID'),
-            hintStyle: const TextStyle(fontSize: 16),
+            hintStyle: const TextStyle(fontSize: 14),
             isDense: true,
             contentPadding:
-                const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+                const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(7)),
             suffixIcon: Obx(() => _idEmpty.value
                 ? const SizedBox.shrink()
                 : IconButton(
                     tooltip:
                         MaterialLocalizations.of(context).deleteButtonTooltip,
+                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                    padding: EdgeInsets.zero,
                     onPressed: () {
                       _idController.clear();
                       fieldTextEditingController.clear();
                     },
-                    icon: const Icon(Icons.clear, size: 18),
+                    icon: const Icon(Icons.clear, size: 17),
                   )),
           ),
           inputFormatters: [IDTextInputFormatter()],
@@ -297,38 +294,120 @@ class _ConnectionPageState extends State<ConnectionPage> {
                                   ))))));
       },
     );
-    final child = Column(children: [
-      Row(children: [
-        Expanded(child: getConnectionPageTitle(context, isWeb)),
-        if (MediaQuery.sizeOf(context).width >= 340 &&
-            !(isWeb && MediaQuery.sizeOf(context).width >= 760))
-          const SizedBox(width: 88, height: 68, child: BeaconCoast()),
-      ]).paddingSymmetric(vertical: 8),
-      BeaconConnectBar(
-          field: field, label: translate('Connect'), onConnect: onConnect),
-      SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(children: [
-          TextButton.icon(
-            icon: const Icon(Icons.folder_outlined, size: 19),
-            onPressed: () =>
-                connect(context, _idController.id, isFileTransfer: true),
-            label: Text(translate('Transfer file')),
-          ),
-          TextButton.icon(
-            icon: const Icon(Icons.terminal, size: 19),
-            onPressed: () =>
-                connect(context, _idController.id, isTerminal: true),
-            label: Text(translate('Terminal')),
-          ),
-        ]),
+    final showSideCoast = MediaQuery.sizeOf(context).width >= 340 &&
+        !(isWeb && MediaQuery.sizeOf(context).width >= 760);
+    final leftColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Expanded(child: getConnectionPageTitle(context, isWeb)),
+            const SizedBox(width: 4),
+            _buildAccountAction(),
+          ],
+        ),
+        const SizedBox(height: 6),
+        BeaconConnectBar(
+            field: field, label: translate('Connect'), onConnect: onConnect),
+        const SizedBox(height: 2),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(children: [
+            TextButton.icon(
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              icon: const Icon(Icons.folder_outlined, size: 17),
+              onPressed: () =>
+                  connect(context, _idController.id, isFileTransfer: true),
+              label: Text(translate('Transfer file'),
+                  style: const TextStyle(fontSize: 13)),
+            ),
+            const SizedBox(width: 8),
+            TextButton.icon(
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              icon: const Icon(Icons.terminal, size: 17),
+              onPressed: () =>
+                  connect(context, _idController.id, isTerminal: true),
+              label: Text(translate('Terminal'),
+                  style: const TextStyle(fontSize: 13)),
+            ),
+          ]),
+        ),
+      ],
+    );
+    final child = Padding(
+      padding: const EdgeInsets.only(top: 2, bottom: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Expanded(child: leftColumn),
+          if (showSideCoast) ...[
+            const SizedBox(width: 6),
+            const SizedBox(width: 76, height: 96, child: BeaconCoast()),
+          ],
+        ],
       ),
-    ]);
+    );
     return Align(
         alignment: Alignment.topCenter,
         child: Container(
             constraints: isWebDesktop ? null : kMobilePageConstraints,
             child: child));
+  }
+
+  Widget _buildAccountAction() {
+    if (bind.isDisableAccount()) return const SizedBox.shrink();
+    return Obx(() {
+      final loggedIn = gFFI.userModel.userName.value.isNotEmpty;
+      final label = loggedIn
+          ? gFFI.userModel.accountLabelWithHandle
+          : translate('Login');
+      return InkWell(
+        borderRadius: BorderRadius.circular(6),
+        onTap: () {
+          if (loggedIn) {
+            logOutConfirmDialog();
+          } else {
+            loginDialog();
+          }
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                loggedIn ? Icons.person : Icons.person_outline,
+                size: 16,
+                color: beaconBlue,
+              ),
+              const SizedBox(width: 3),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 72),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: beaconBlue,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    });
   }
 
   @override

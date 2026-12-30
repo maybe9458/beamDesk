@@ -1449,6 +1449,9 @@ async fn start_ipv6(
     meta: ConnectionMeta,
     slot: Option<PunchSlot>,
 ) -> bytes::Bytes {
+    if peer_addr_v6.is_ipv4() {
+        return start_lan_udp_v4(peer_addr_v6, server, meta, slot).await;
+    }
     // Declining leaves the v4 path to carry the connection, as it already does wherever this
     // machine has no public IPv6 address.
     let Some(slot) = slot else {
@@ -1477,6 +1480,63 @@ async fn start_ipv6(
             );
         });
         return local_addr_v6;
+    }
+    Default::default()
+}
+
+fn is_valid_lan_udp_peer(addr: SocketAddr) -> Option<std::net::Ipv4Addr> {
+    match addr {
+        SocketAddr::V4(v4) if v4.port() > 0 => {
+            let ip = *v4.ip();
+            #[cfg(any(not(target_os = "ios"), test))]
+            if ip.is_private() && !is_non_lan_ipv4(ip) {
+                return Some(ip);
+            }
+            let _ = ip;
+            None
+        }
+        _ => None,
+    }
+}
+
+async fn start_lan_udp_v4(
+    peer_addr_lan: SocketAddr,
+    server: ServerPtr,
+    meta: ConnectionMeta,
+    slot: Option<PunchSlot>,
+) -> bytes::Bytes {
+    let Some(peer_v4) = is_valid_lan_udp_peer(peer_addr_lan) else {
+        return Default::default();
+    };
+    let Some(slot) = slot else {
+        hbb_common::throttled_log!(
+            PUNCH_LOG_INTERVAL,
+            warn,
+            "declined a LAN-UDP punch: {} UDP punches already in flight",
+            UDP_PUNCHES.max
+        );
+        return Default::default();
+    };
+    if let Some((socket, local_addr_lan)) = get_lan_ipv4_socket(Some(peer_v4)).await {
+        log::info!(
+            "Start LAN-UDP punch to {} from {:?}",
+            peer_addr_lan,
+            socket.local_addr()
+        );
+        tokio::spawn(async move {
+            allow_err!(
+                udp_nat_listen(
+                    socket.clone(),
+                    peer_addr_lan,
+                    peer_addr_lan,
+                    server,
+                    meta,
+                    slot
+                )
+                .await
+            );
+        });
+        return local_addr_lan;
     }
     Default::default()
 }
@@ -1957,6 +2017,75 @@ fn lan_interface_candidates() -> Vec<LanInterfaceCandidate> {
         .collect()
 }
 
+#[cfg(any(not(target_os = "ios"), test))]
+fn select_lan_ipv4_for_peer(
+    peer_hint: Option<std::net::Ipv4Addr>,
+    candidates: &[LanInterfaceCandidate],
+) -> Option<std::net::Ipv4Addr> {
+    candidates
+        .iter()
+        .filter(|iface| {
+            iface.is_up
+                && !iface.is_loopback
+                && !iface.is_tun_or_p2p
+                && !is_tun_interface_name(&iface.name, &iface.description)
+        })
+        .flat_map(|iface| {
+            let not_bridge = !is_virtual_bridge_name(&iface.name, &iface.description);
+            iface
+                .ipv4
+                .iter()
+                .copied()
+                .filter(|ip| ip.is_private() && !is_non_lan_ipv4(*ip))
+                .map(move |ip| {
+                    let same_24 = peer_hint.map_or(false, |p| p.octets()[..3] == ip.octets()[..3]);
+                    let same_16 = peer_hint.map_or(false, |p| p.octets()[..2] == ip.octets()[..2]);
+                    let score = (
+                        same_24,
+                        same_16,
+                        iface.has_gateway,
+                        not_bridge,
+                        iface.is_lan_type,
+                        iface.has_mac,
+                    );
+                    (score, ip)
+                })
+        })
+        .max_by_key(|(score, _)| *score)
+        .map(|(_, ip)| ip)
+}
+
+pub(crate) async fn get_lan_ipv4_socket(
+    peer_hint: Option<std::net::Ipv4Addr>,
+) -> Option<(Arc<tokio::net::UdpSocket>, bytes::Bytes)> {
+    #[cfg(not(target_os = "ios"))]
+    {
+        let candidates = lan_interface_candidates();
+        let lan_ip = select_lan_ipv4_for_peer(peer_hint, &candidates)?;
+        match tokio::net::UdpSocket::bind(SocketAddr::from((lan_ip, 0))).await {
+            Ok(socket) => match socket.local_addr() {
+                Ok(local_addr) => Some((
+                    Arc::new(socket),
+                    hbb_common::AddrMangle::encode(local_addr).into(),
+                )),
+                Err(err) => {
+                    log::warn!("Failed to get LAN-UDP local addr: {err}");
+                    None
+                }
+            },
+            Err(err) => {
+                log::warn!("Failed to bind LAN-UDP socket on {lan_ip}: {err}");
+                None
+            }
+        }
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = peer_hint;
+        None
+    }
+}
+
 fn resolve_lan_ipv4_fallback(local_ip: std::net::IpAddr) -> Option<std::net::Ipv4Addr> {
     #[cfg(not(target_os = "ios"))]
     {
@@ -2272,5 +2401,72 @@ mod tests {
             "Network is unreachable (os error 51)"
         ));
         assert!(!super::is_transient_network_error("invalid public key"));
+    }
+
+    #[test]
+    fn select_lan_ipv4_prefers_same_subnet_and_filters_non_lan() {
+        use std::net::{Ipv4Addr, SocketAddr};
+
+        let candidates = vec![
+            super::LanInterfaceCandidate {
+                name: "utun4".to_owned(),
+                description: String::new(),
+                ipv4: vec![Ipv4Addr::new(198, 18, 0, 1)],
+                is_up: true,
+                is_loopback: false,
+                is_tun_or_p2p: true,
+                is_lan_type: false,
+                has_gateway: false,
+                has_mac: false,
+            },
+            super::LanInterfaceCandidate {
+                name: "en1".to_owned(),
+                description: String::new(),
+                ipv4: vec![Ipv4Addr::new(192, 168, 10, 50)],
+                is_up: true,
+                is_loopback: false,
+                is_tun_or_p2p: false,
+                is_lan_type: true,
+                has_gateway: true,
+                has_mac: true,
+            },
+            super::LanInterfaceCandidate {
+                name: "en0".to_owned(),
+                description: String::new(),
+                ipv4: vec![Ipv4Addr::new(172, 16, 1, 117)],
+                is_up: true,
+                is_loopback: false,
+                is_tun_or_p2p: false,
+                is_lan_type: true,
+                has_gateway: false,
+                has_mac: true,
+            },
+        ];
+
+        assert_eq!(
+            super::select_lan_ipv4_for_peer(Some(Ipv4Addr::new(172, 16, 1, 21)), &candidates),
+            Some(Ipv4Addr::new(172, 16, 1, 117))
+        );
+        assert_eq!(
+            super::select_lan_ipv4_for_peer(None, &candidates),
+            Some(Ipv4Addr::new(192, 168, 10, 50))
+        );
+
+        assert_eq!(
+            super::is_valid_lan_udp_peer(SocketAddr::from((Ipv4Addr::new(172, 16, 1, 21), 54321))),
+            Some(Ipv4Addr::new(172, 16, 1, 21))
+        );
+        assert_eq!(
+            super::is_valid_lan_udp_peer(SocketAddr::from((Ipv4Addr::new(60, 12, 34, 26), 54321))),
+            None
+        );
+        assert_eq!(
+            super::is_valid_lan_udp_peer(SocketAddr::from((Ipv4Addr::new(198, 18, 0, 1), 54321))),
+            None
+        );
+        assert_eq!(
+            super::is_valid_lan_udp_peer(SocketAddr::from((Ipv4Addr::new(172, 16, 1, 21), 0))),
+            None
+        );
     }
 }

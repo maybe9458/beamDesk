@@ -43,7 +43,7 @@
 | Windows (x64) | `.exe` / `.msi` |
 | macOS (Apple Silicon / Intel) | `aarch64.dmg` / `x86_64.dmg` |
 | Linux (x64) | `.deb` |
-| Android (arm64 / armv7 / x64 / universal) | `.apk` |
+| Android (arm64 自动构建，其余架构可手动构建) | `.apk` |
 
 ## 使用声明
 

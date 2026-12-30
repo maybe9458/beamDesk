@@ -264,12 +264,16 @@ class _PeersViewState extends State<_PeersView>
             // Continious rebuilds of `ListView.builder` will cause memory leak.
             // Simple demo can reproduce this issue.
             final Widget child = Obx(() => stateGlobal.isPortrait.isTrue
-                ? ListView.builder(
-                    itemCount: peers.length,
-                    itemBuilder: (BuildContext context, int index) {
-                      return buildOnePeer(peers[index], true).marginOnly(
-                          top: index == 0 ? 0 : space / 2, bottom: space / 2);
-                    },
+                ? Scrollbar(
+                    controller: _scrollController,
+                    child: ListView.builder(
+                      controller: _scrollController,
+                      itemCount: peers.length,
+                      itemBuilder: (BuildContext context, int index) {
+                        return buildOnePeer(peers[index], true).marginOnly(
+                            top: index == 0 ? 0 : space / 2, bottom: space / 2);
+                      },
+                    ),
                   )
                 : peerCardUiType.value == PeerUiType.list
                     ? ListView.builder(

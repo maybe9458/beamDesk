@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -51,6 +52,11 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   String? peerId;
   bool _isScreenRectSet = false;
   int? _display;
+  static const MethodChannel _macDockMenuChannel =
+      MethodChannel('org.rustdesk.rustdesk/dock_menu');
+  StreamSubscription<DesktopTabState>? _dockTabSub;
+  String? _lastSyncedDockTabsSignature;
+  bool _dockSyncScheduled = false;
 
   var connectionMap = RxList<Widget>.empty(growable: true);
 
@@ -117,6 +123,20 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   void initState() {
     super.initState();
 
+    if (isMacOS) {
+      _macDockMenuChannel.setMethodCallHandler((call) async {
+        if (call.method == 'selectDockRemoteTab') {
+          final id = call.arguments as String?;
+          if (id != null && id.isNotEmpty) {
+            tabController.jumpToByKey(id);
+            await windowOnTop(windowId());
+          }
+        }
+      });
+      _dockTabSub = tabController.state.listen((_) => _syncMacOSDockTabs());
+      _scheduleSyncMacOSDockTabs();
+    }
+
     if (!_isScreenRectSet) {
       Future.delayed(Duration.zero, () {
         restoreWindowPosition(
@@ -129,6 +149,57 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         );
       });
     }
+  }
+
+  @override
+  void dispose() {
+    if (isMacOS) {
+      _dockTabSub?.cancel();
+      _macDockMenuChannel.setMethodCallHandler(null);
+      _macDockMenuChannel.invokeMethod('updateDockRemoteTabs', {
+        'windowId': windowId(),
+        'selected': '',
+        'tabs': const [],
+      }).catchError((_) {});
+    }
+    super.dispose();
+  }
+
+  void _scheduleSyncMacOSDockTabs() {
+    if (!isMacOS || _dockSyncScheduled) return;
+    _dockSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _dockSyncScheduled = false;
+      if (mounted) {
+        _syncMacOSDockTabs();
+      }
+    });
+  }
+
+  void _syncMacOSDockTabs() {
+    if (!isMacOS) return;
+    final st = tabController.state.value;
+    final tabs = st.tabs
+        .map((t) => {
+              'id': t.key,
+              'label': DesktopTab.tablabelGetter(t.key).value,
+            })
+        .toList();
+    final selected =
+        st.tabs.isNotEmpty && st.selected >= 0 && st.selected < st.tabs.length
+            ? st.tabs[st.selected].key
+            : '';
+    final payload = {
+      'windowId': windowId(),
+      'selected': selected,
+      'tabs': tabs,
+    };
+    final sig = jsonEncode(payload);
+    if (sig == _lastSyncedDockTabsSignature) return;
+    _lastSyncedDockTabsSignature = sig;
+    _macDockMenuChannel
+        .invokeMethod('updateDockRemoteTabs', payload)
+        .catchError((_) {});
   }
 
   @override
@@ -153,6 +224,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         labelGetter: DesktopTab.tablabelGetter,
         tabBuilder: (key, icon, label, themeConf) => Obx(() {
           final connectionType = ConnectionTypeState.find(key);
+          _scheduleSyncMacOSDockTabs();
           if (!connectionType.isValid()) {
             return Row(
               mainAxisAlignment: MainAxisAlignment.center,

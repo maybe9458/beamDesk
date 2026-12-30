@@ -54,7 +54,7 @@ List<String> addScreenWallPeerId(List<String> current, String peerId,
 }
 
 int screenWallGridColumns(int count, double maxWidth) {
-  return 3;
+  return maxWidth < 520 ? 2 : 3;
 }
 
 enum _WallTileStatus {
@@ -559,7 +559,6 @@ class _ScreenWallViewState extends State<ScreenWallView> {
       );
       tile.addListener(_onTileChanged);
       _tiles.add(tile);
-      unawaited(tile.start());
     }
     _lastAnyActive = _tiles.any((t) => t.isActive);
   }
@@ -629,7 +628,6 @@ class _ScreenWallViewState extends State<ScreenWallView> {
         );
         tile.addListener(_onTileChanged);
         ordered.add(tile);
-        unawaited(tile.start());
       }
     }
 
@@ -885,10 +883,12 @@ class _ScreenWallViewState extends State<ScreenWallView> {
   @override
   Widget build(BuildContext context) {
     final anyActive = _tiles.any((t) => t.isActive);
+    final isCompact = MediaQuery.sizeOf(context).width < 520;
+    final rightPad = isMobile ? 0.0 : 12.0;
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.only(bottom: 8, right: 12),
+          padding: EdgeInsets.only(bottom: 8, right: rightPad),
           child: Row(
             children: [
               Text(
@@ -898,14 +898,16 @@ class _ScreenWallViewState extends State<ScreenWallView> {
                   fontWeight: FontWeight.w500,
                 ),
               ),
-              const SizedBox(width: 8),
-              Text(
-                translate('Double-click to control'),
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).hintColor,
+              if (!isCompact) ...[
+                const SizedBox(width: 8),
+                Text(
+                  translate('Double-click to control'),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Theme.of(context).hintColor,
+                  ),
                 ),
-              ),
+              ],
               const Spacer(),
               if (_tiles.isNotEmpty) ...[
                 TextButton.icon(
@@ -939,7 +941,7 @@ class _ScreenWallViewState extends State<ScreenWallView> {
         ),
         Expanded(
           child: Padding(
-            padding: const EdgeInsets.only(right: 12),
+            padding: EdgeInsets.only(right: rightPad),
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final cols = screenWallGridColumns(
@@ -952,11 +954,16 @@ class _ScreenWallViewState extends State<ScreenWallView> {
                     (constraints.maxWidth - spacing * (cols - 1)) / cols;
                 final tileHeight =
                     (constraints.maxHeight - spacing * (rows - 1)) / rows;
-                final aspect = (tileWidth > 0 && tileHeight > 0)
-                    ? (tileWidth / tileHeight).clamp(0.8, 2.2)
-                    : 16 / 10;
+                final needScroll = tileHeight < 115;
+                final aspect = needScroll
+                    ? 16 / 10
+                    : (tileWidth > 0 && tileHeight > 0)
+                        ? (tileWidth / tileHeight).clamp(0.8, 2.2)
+                        : 16 / 10;
                 return GridView.builder(
-                  physics: const NeverScrollableScrollPhysics(),
+                  physics: needScroll
+                      ? const ClampingScrollPhysics()
+                      : const NeverScrollableScrollPhysics(),
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: cols,
                     crossAxisSpacing: spacing,

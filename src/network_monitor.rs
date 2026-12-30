@@ -1,8 +1,5 @@
 use default_net::interface::InterfaceType;
-use hbb_common::{
-    log,
-    tokio::{self, time::sleep},
-};
+use hbb_common::log;
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
@@ -174,27 +171,33 @@ pub(crate) fn ensure_started() {
     {
         return;
     }
-    tokio::spawn(async {
-        let mut detector = NetworkChangeDetector::default();
-        if let Ok(initial) = tokio::task::spawn_blocking(capture_network_snapshot).await {
-            detector.observe(initial, Instant::now());
-        }
-        loop {
-            sleep(POLL_INTERVAL).await;
-            let Ok(snapshot) = tokio::task::spawn_blocking(capture_network_snapshot).await else {
-                continue;
-            };
-            if detector.observe(snapshot, Instant::now()) {
-                let gen = NETWORK_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
-                log::info!("Network change or recovery detected (gen={gen}), triggering reconnect");
-                crate::p2p_fallback::on_network_changed();
-                if SERVER_RECONNECT_ENABLED.load(Ordering::Acquire) {
-                    crate::RendezvousMediator::restart();
-                    crate::test_nat_type();
+    // Run on a dedicated OS thread rather than the caller's Tokio runtime so
+    // short-lived per-session runtimes dropping never kill the process monitor.
+    if let Err(err) = std::thread::Builder::new()
+        .name("network-monitor".to_owned())
+        .spawn(|| {
+            let mut detector = NetworkChangeDetector::default();
+            detector.observe(capture_network_snapshot(), Instant::now());
+            loop {
+                std::thread::sleep(POLL_INTERVAL);
+                let snapshot = capture_network_snapshot();
+                if detector.observe(snapshot, Instant::now()) {
+                    let gen = NETWORK_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+                    log::info!(
+                        "Network change or recovery detected (gen={gen}), triggering reconnect"
+                    );
+                    crate::p2p_fallback::on_network_changed();
+                    if SERVER_RECONNECT_ENABLED.load(Ordering::Acquire) {
+                        crate::RendezvousMediator::restart();
+                        crate::test_nat_type();
+                    }
                 }
             }
-        }
-    });
+        })
+    {
+        MONITOR_STARTED.store(false, Ordering::Release);
+        log::error!("Failed to spawn network-monitor thread: {err}");
+    }
 }
 
 #[cfg(test)]

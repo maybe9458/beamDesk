@@ -851,6 +851,19 @@ def resolve_nextp2p_binary(binary_name):
 
     manifest = Path(REPO_ROOT) / "nextp2p" / "Cargo.toml"
     if manifest.is_file():
+        env = os.environ.copy()
+        if not env.get("NEXTP2P_SIGN_PUBKEY"):
+            for key_file, env_name in (
+                (Path(REPO_ROOT) / "nextp2p" / "keys" / "primary.env", "NEXTP2P_SIGN_PUBKEY"),
+                (Path(REPO_ROOT) / "nextp2p" / "keys" / "backup.env", "NEXTP2P_SIGN_PUBKEY_BACKUP"),
+            ):
+                if key_file.is_file() and not env.get(env_name):
+                    for line in key_file.read_text(encoding="utf-8").splitlines():
+                        if line.startswith("NEXTP2P_SIGN_PUBKEY="):
+                            val = line.split("=", 1)[1].strip()
+                            if val:
+                                env[env_name] = val
+                            break
         subprocess.run(
             [
                 "cargo",
@@ -861,6 +874,7 @@ def resolve_nextp2p_binary(binary_name):
                 "--bin",
                 "nextp2p",
             ],
+            env=env,
             check=True,
         )
         built = Path(REPO_ROOT) / "nextp2p" / "target" / "release" / binary_name

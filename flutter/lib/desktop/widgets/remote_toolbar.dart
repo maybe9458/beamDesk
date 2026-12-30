@@ -1402,12 +1402,14 @@ class _ControlMenu extends StatelessWidget {
   final FFI ffi;
   final ToolbarState state;
   final bool asMenuEntry;
+  final bool asTitlebarPill;
   _ControlMenu({
     Key? key,
     required this.id,
     required this.ffi,
     required this.state,
     this.asMenuEntry = false,
+    this.asTitlebarPill = false,
   }) : super(key: key);
 
   @override
@@ -1416,6 +1418,7 @@ class _ControlMenu extends StatelessWidget {
         tooltip: 'Control Actions',
         svg: "assets/actions.svg",
         asMenuEntry: asMenuEntry,
+        asTitlebarPill: asTitlebarPill,
         entryIcon: Icons.bolt_rounded,
         entryLabel: 'Control Actions',
         color: _ToolbarTheme.blueColor,
@@ -1822,12 +1825,14 @@ class _DisplayMenu extends StatefulWidget {
   final ToolbarState state;
   final Function(bool) setFullscreen;
   final bool asMenuEntry;
+  final bool asTitlebarPill;
   const _DisplayMenu({
     required this.id,
     required this.ffi,
     required this.state,
     required this.setFullscreen,
     this.asMenuEntry = false,
+    this.asTitlebarPill = false,
   });
 
   @override
@@ -1925,7 +1930,10 @@ class _DisplayMenuState extends State<_DisplayMenu> {
       tooltip: 'Display Settings',
       svg: "assets/display.svg",
       asMenuEntry: widget.asMenuEntry,
-      entryIcon: Icons.tune_rounded,
+      asTitlebarPill: widget.asTitlebarPill,
+      entryIcon: widget.asTitlebarPill
+          ? Icons.display_settings_rounded
+          : Icons.tune_rounded,
       entryLabel: 'Display Settings',
       ffi: widget.ffi,
       color: _ToolbarTheme.blueColor,
@@ -3250,6 +3258,7 @@ class _IconSubmenuButton extends StatefulWidget {
   final FFI? ffi;
   final double? width;
   final bool asMenuEntry;
+  final bool asTitlebarPill;
   final IconData? entryIcon;
   final String? entryLabel;
 
@@ -3265,6 +3274,7 @@ class _IconSubmenuButton extends StatefulWidget {
     this.menuStyle,
     this.width,
     this.asMenuEntry = false,
+    this.asTitlebarPill = false,
     this.entryIcon,
     this.entryLabel,
   }) : super(key: key);
@@ -3275,6 +3285,7 @@ class _IconSubmenuButton extends StatefulWidget {
 
 class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
   bool hover = false;
+  bool _open = false;
 
   @override // discard @protected
   void setState(VoidCallback fn) {
@@ -3283,6 +3294,68 @@ class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.asTitlebarPill) {
+      final active = _open;
+      return SubmenuButton(
+        alignmentOffset: const Offset(0, 6),
+        style: const ButtonStyle(
+          minimumSize: WidgetStatePropertyAll(Size(0, 24)),
+          padding: WidgetStatePropertyAll(EdgeInsets.zero),
+          backgroundColor: WidgetStatePropertyAll(Colors.transparent),
+          overlayColor: WidgetStatePropertyAll(Colors.transparent),
+        ),
+        menuStyle: widget.menuStyle ?? _ToolbarTheme.defaultMenuStyle(context),
+        onOpen: () {
+          if (mounted) setState(() => _open = true);
+        },
+        onClose: () {
+          if (mounted) setState(() => _open = false);
+        },
+        onHover: (value) {
+          if (mounted) setState(() => hover = value);
+        },
+        menuChildren: widget
+            .menuChildrenGetter(this)
+            .map((e) => _buildPointerTrackWidget(e, widget.ffi))
+            .toList(),
+        child: Container(
+          height: 24,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: BoxDecoration(
+            color: active ? beaconBlue : Colors.white,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(
+              color: active || hover ? beaconBlue : const Color(0xFFD6D9E0),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.entryIcon != null) ...[
+                Icon(
+                  widget.entryIcon,
+                  size: 13,
+                  color: active
+                      ? Colors.white
+                      : (hover ? beaconBlue : const Color(0xFF4B5563)),
+                ),
+                const SizedBox(width: 4),
+              ],
+              Text(
+                translate(widget.entryLabel ?? widget.tooltip),
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: active
+                      ? Colors.white
+                      : (hover ? beaconBlue : const Color(0xFF1F2329)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     if (widget.asMenuEntry) {
       return SubmenuButton(
         menuStyle: widget.menuStyle ?? _ToolbarTheme.defaultMenuStyle(context),
@@ -4152,6 +4225,21 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
             data: pillTheme,
             child: MenuBar(
               children: [
+                if (!widget.inFullscreenCapsule) ...[
+                  _DisplayMenu(
+                    id: widget.id,
+                    ffi: widget.ffi,
+                    state: widget.state,
+                    setFullscreen: _setFullscreen,
+                    asTitlebarPill: true,
+                  ).marginOnly(right: 6),
+                  _ControlMenu(
+                    id: widget.id,
+                    ffi: widget.ffi,
+                    state: widget.state,
+                    asTitlebarPill: true,
+                  ).marginOnly(right: 6),
+                ],
                 SubmenuButton(
                   alignmentOffset: const Offset(0, 6),
                   style: const ButtonStyle(

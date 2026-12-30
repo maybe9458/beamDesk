@@ -1379,6 +1379,9 @@ fn select_github_update_candidate(
                     continue;
                 };
             let sha256 = parse_github_sha256_digest(asset.digest.as_deref());
+            if sha256.len() != 64 {
+                continue;
+            }
             let candidate = GithubUpdateCandidate {
                 version,
                 release_page_url: release.html_url.clone(),
@@ -3632,6 +3635,55 @@ mod tests {
             .expect("beamdesk android arm64 candidate");
         assert_eq!(beam_arm64.version, "2.0.7");
         assert_eq!(beam_arm64.file_name, "beamdesk-2.0.7-aarch64.apk");
+    }
+
+    #[test]
+    fn select_github_update_candidate_skips_assets_without_sha256() {
+        let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let payload = format!(
+            r#"[
+              {{
+                "draft": false,
+                "html_url": "https://github.com/maybe9458/beamDesk/releases/tag/v2.2.0",
+                "assets": [
+                  {{
+                    "name": "beamdesk-2.2.0-aarch64.dmg",
+                    "size": 3000,
+                    "browser_download_url": "https://github.com/maybe9458/beamDesk/releases/download/v2.2.0/beamdesk-2.2.0-aarch64.dmg"
+                  }},
+                  {{
+                    "name": "beamdesk-2.1.5-aarch64.dmg",
+                    "size": 2000,
+                    "browser_download_url": "https://github.com/maybe9458/beamDesk/releases/download/v2.1.5/beamdesk-2.1.5-aarch64.dmg",
+                    "digest": "sha256:{sha}"
+                  }},
+                  {{
+                    "name": "beamdesk-2.2.0-aarch64.apk",
+                    "size": 5000,
+                    "browser_download_url": "https://github.com/maybe9458/beamDesk/releases/download/v2.2.0/beamdesk-2.2.0-aarch64.apk"
+                  }},
+                  {{
+                    "name": "beamdesk-2.2.0-universal.apk",
+                    "size": 8000,
+                    "browser_download_url": "https://github.com/maybe9458/beamDesk/releases/download/v2.2.0/beamdesk-2.2.0-universal.apk",
+                    "digest": "sha256:{sha}"
+                  }}
+                ]
+              }}
+            ]"#
+        );
+
+        let mac = select_github_update_candidate(payload.as_bytes(), "aarch64", "dmg")
+            .unwrap()
+            .expect("verifiable mac dmg");
+        assert_eq!(mac.version, "2.1.5");
+        assert_eq!(mac.sha256, sha);
+
+        let apk = select_github_update_candidate(payload.as_bytes(), "aarch64", "apk")
+            .unwrap()
+            .expect("verifiable universal apk fallback");
+        assert_eq!(apk.file_name, "beamdesk-2.2.0-universal.apk");
+        assert_eq!(apk.sha256, sha);
     }
 
     #[test]

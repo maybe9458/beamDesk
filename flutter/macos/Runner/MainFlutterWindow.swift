@@ -202,6 +202,32 @@ class MainFlutterWindow: NSWindow {
     }
 
     public func setMethodHandler(registrar: FlutterPluginRegistrar) {
+        let dockMenuChannel = FlutterMethodChannel(
+            name: "org.rustdesk.rustdesk/dock_menu",
+            binaryMessenger: registrar.messenger
+        )
+        dockMenuChannel.setMethodCallHandler { call, result in
+            guard call.method == "updateDockRemoteTabs" else {
+                result(FlutterMethodNotImplemented)
+                return
+            }
+            let args = call.arguments as? [String: Any]
+            let windowId = (args?["windowId"] as? Int) ?? -1
+            let selected = (args?["selected"] as? String) ?? ""
+            let rawTabs = (args?["tabs"] as? [[String: Any]]) ?? []
+            let window = registrar.view?.window ?? NSApplication.shared.windows.first(where: {
+                $0.contentViewController?.view == registrar.view
+            })
+            DockRemoteTabMenu.shared.update(
+                windowId: windowId,
+                window: window,
+                channel: dockMenuChannel,
+                selected: selected,
+                rawTabs: rawTabs
+            )
+            result(nil)
+        }
+
         let channel = FlutterMethodChannel(name: "org.rustdesk.rustdesk/host", binaryMessenger: registrar.messenger)
         channel.setMethodCallHandler({
             (call, result) -> Void in

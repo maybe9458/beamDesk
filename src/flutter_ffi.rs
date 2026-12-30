@@ -1256,6 +1256,8 @@ pub fn main_get_local_option(key: String) -> SyncReturn<String> {
     ))]
     if key == "runtime-udp-nat-type" {
         return SyncReturn(crate::p2p_fallback::local_nat_type().to_owned());
+    } else if key == "runtime-udp-nat-type-refresh" {
+        return SyncReturn(crate::p2p_fallback::trigger_local_nat_reprobe().to_owned());
     }
     SyncReturn(get_local_option(key))
 }

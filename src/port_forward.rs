@@ -92,7 +92,6 @@ pub async fn listen(
     // One tunnel per mapping; the listener drops it on its way out, and that
     // ends the tunnel.
     let tunnel = Tunnel::new();
-    let mut _legacy_fallbacks: Vec<FallbackGuard> = Vec::new();
     loop {
         tokio::select! {
             Ok((forward, addr)) = listener.accept() => {
@@ -110,7 +109,7 @@ pub async fn listen(
                         continue;
                     }
                     Claim::Claimed => {
-                        if establish_tunnel(&tunnel, &id, &password, &mut ui_receiver, &interface, forward, addr, key, token, is_rdp, &remote_host, remote_port, &mut _legacy_fallbacks).await {
+                        if establish_tunnel(&tunnel, &id, &password, &mut ui_receiver, &interface, forward, addr, key, token, is_rdp, &remote_host, remote_port).await {
                             break;
                         }
                         continue;
@@ -458,14 +457,18 @@ async fn establish_tunnel(
     is_rdp: bool,
     remote_host: &str,
     remote_port: i32,
-    legacy_fallbacks: &mut Vec<FallbackGuard>,
 ) -> bool {
     let mut forward = Framed::new(forward, BytesCodec::new());
     let mut close_port_forward = false;
     match connect_and_login_mux(id, password, ui_receiver, interface.clone(), &mut forward, key, token, is_rdp, &mut close_port_forward, remote_host, remote_port).await {
         Ok(Some(outcome)) if outcome.mux => {
-            legacy_fallbacks.push(outcome.fallback);
+            let fallback = outcome.fallback;
             let handle = tunnel.set_muxed(outcome.stream, outcome.kcp, interface.clone());
+            let cleanup_handle = handle.clone();
+            tokio::spawn(async move {
+                cleanup_handle.wait_closed().await;
+                shutdown_fallback(fallback).await;
+            });
             if !outcome.local_eof {
                 let (socket, prebuf) = take_socket(forward, outcome.prebuf);
                 if let Err(e) = handle.open(remote_host, remote_port, socket, prebuf) {

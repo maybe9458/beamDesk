@@ -522,11 +522,21 @@ impl Client {
             (None, None)
         };
         // Under force-relay a direct IPv6 path is not allowed, so don't bind the v6 socket;
-        // the controlled side likewise skips v6 when relaying.
+        // the controlled side likewise skips v6 when relaying. When public IPv6 is unavailable,
+        // reuse the same opaque `socket_addr_v6` slot to carry our private LAN IPv4 UDP socket
+        // so peers in the same LAN with different public egress IPs can still establish direct
+        // bidirectional LAN-UDP without relying on hbbs's public-IP equality check.
         let ipv6 = if crate::get_ipv6_punch_enabled() && !interface.is_force_relay() {
             crate::get_ipv6_socket().await
         } else {
             None
+        };
+        let ipv6 = match ipv6 {
+            Some(v6) => Some(v6),
+            None if !interface.is_force_relay() && !Config::is_proxy() => {
+                crate::rendezvous_mediator::get_lan_ipv4_socket(None).await
+            }
+            None => None,
         };
         // WebRTC uses its own ICE sockets and does not depend on the legacy UDP punch socket.
         // When this request carries an offer, `_start_inner` keeps its rendezvous socket solely
@@ -574,6 +584,11 @@ impl Client {
         // TCP punching closes the rendezvous socket before binding a new connection to the same
         // local address; a WebRTC ICE bridge would retain that socket and break the port reuse.
         // The preferred request retains its own socket for WebRTC signaling.
+        let fallback_lan_udp = if !interface.is_force_relay() && !Config::is_proxy() {
+            crate::rendezvous_mediator::get_lan_ipv4_socket(None).await
+        } else {
+            None
+        };
         let fallback_fut = Self::_start_inner(
             peer.to_owned(),
             key.to_owned(),
@@ -582,7 +597,7 @@ impl Client {
             interface,
             (None, None),
             None,
-            None,
+            fallback_lan_udp,
             None,
             rendezvous_server,
             servers,
@@ -958,8 +973,12 @@ impl Client {
         if allow_tcp_punch {
             transports.push("TCP");
         }
-        if ipv6.1.is_some() {
-            transports.push("IPv6");
+        if let Some(s) = ipv6.0.as_ref() {
+            if s.local_addr().map_or(false, |a| a.is_ipv4()) {
+                transports.push("LAN-UDP");
+            } else {
+                transports.push("IPv6");
+            }
         }
         if !webrtc_sdp_offer.is_empty() {
             transports.push("WebRTC");
@@ -1055,8 +1074,19 @@ impl Client {
                                 let addr = AddrMangle::decode(&ph.socket_addr_v6);
                                 if addr.port() > 0 {
                                     if let Some(s) = s {
-                                        allow_err!(s.connect(addr).await);
-                                        ipv6.0 = Some(s);
+                                        let same_family = s
+                                            .local_addr()
+                                            .map_or(false, |local| local.is_ipv4() == addr.is_ipv4());
+                                        if same_family && s.connect(addr).await.is_ok() {
+                                            if addr.is_ipv4() {
+                                                log::info!(
+                                                    "LAN-UDP Hole Punched {} = {}",
+                                                    peer,
+                                                    addr
+                                                );
+                                            }
+                                            ipv6.0 = Some(s);
+                                        }
                                     }
                                 }
                             }
@@ -1269,17 +1299,31 @@ impl Client {
         log::info!("peer address: {}, timeout: {}", peer, connect_timeout);
         let start = std::time::Instant::now();
 
-        // Each attempt carries whether its path is direct (4th field). TCP/UDP/IPv6 punch are
-        // always direct; WebRTC is direct only when ICE nominated a non-TURN pair.
+        // Each attempt carries whether its path is direct (4th field). TCP/UDP/IPv6/LAN-UDP punch
+        // are always direct; WebRTC is direct only when ICE nominated a non-TURN pair.
+        let is_lan_udp = udp_socket_v6
+            .as_ref()
+            .and_then(|s| s.local_addr().ok())
+            .map_or(false, |a| a.is_ipv4());
+        // When both ends exchanged LAN-UDP candidates across different public IPs, give LAN-UDP
+        // a brief head start so same-LAN peers pick 1ms LAN-UDP instead of hairpinned WAN paths.
+        const LAN_UDP_PREFER_DELAY_MS: u64 = 150;
+        let wan_delay_ms = if is_lan_udp && !is_local {
+            LAN_UDP_PREFER_DELAY_MS
+        } else {
+            0
+        };
         let mut direct_futures = Vec::new();
         if allow_tcp_punch {
             // LAN direct connect needs no NAT port reuse; binding the rendezvous
             // socket's local_addr breaks when a TUN proxy owns that route (e.g. 198.18.0.1).
             let bind_addr = if is_local { None } else { Some(local_addr) };
-            let fut = connect_tcp_local(peer, bind_addr, connect_timeout);
             direct_futures.push(
                 async move {
-                    let conn = fut.await?;
+                    if wan_delay_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(wan_delay_ms)).await;
+                    }
+                    let conn = connect_tcp_local(peer, bind_addr, connect_timeout).await?;
                     Ok((conn, None, "TCP", true))
                 }
                 .boxed(),
@@ -1288,6 +1332,9 @@ impl Client {
         if let Some(udp_socket_nat) = udp_socket_nat {
             direct_futures.push(
                 async move {
+                    if wan_delay_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(wan_delay_ms)).await;
+                    }
                     let (conn, kcp, typ) =
                         udp_nat_connect(udp_socket_nat, "UDP", connect_timeout).await?;
                     Ok((conn, kcp, typ, true))
@@ -1296,10 +1343,11 @@ impl Client {
             );
         }
         if let Some(udp_socket_v6) = udp_socket_v6 {
+            let udp_typ = if is_lan_udp { "LAN-UDP" } else { "IPv6" };
             direct_futures.push(
                 async move {
                     let (conn, kcp, typ) =
-                        udp_nat_connect(udp_socket_v6, "IPv6", connect_timeout).await?;
+                        udp_nat_connect(udp_socket_v6, udp_typ, connect_timeout).await?;
                     Ok((conn, kcp, typ, true))
                 }
                 .boxed(),

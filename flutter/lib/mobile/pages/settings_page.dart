@@ -20,7 +20,6 @@ import '../../common/widgets/login.dart';
 import '../../consts.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
-import '../widgets/deploy_dialog.dart';
 import '../../models/shortcut_model.dart';
 import '../widgets/dialog.dart';
 import 'home_page.dart';
@@ -97,6 +96,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   var _buildDate = "";
   var _myId = "";
   var _natType = "detecting";
+  var _natPollGen = 0;
   var _exportingP2pLog = false;
   var _autoDisconnectTimeout = "";
   var _hideServer = false;
@@ -799,13 +799,6 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                 onPressed: (context) {
                   changeSocks5Proxy();
                 }),
-          if (isAndroid && !bind.isOutgoingOnly())
-            SettingsTile(
-                title: Text(translate('Deploy')),
-                leading: Icon(Icons.cloud_upload),
-                onPressed: (context) {
-                  showDeployDialog();
-                }),
           if (!disabledSettings && !_hideNetwork && !_hideWebSocket)
             SettingsTile.switchTile(
               title: Text(translate('Use WebSocket')),
@@ -1103,10 +1096,15 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             if (isAndroid)
               SettingsTile(
                 onPressed: (context) {
-                  final nat =
-                      bind.mainGetLocalOption(key: 'runtime-udp-nat-type');
-                  if (nat.isNotEmpty) {
+                  final key = _natType == 'detecting'
+                      ? 'runtime-udp-nat-type'
+                      : 'runtime-udp-nat-type-refresh';
+                  final nat = bind.mainGetLocalOption(key: key);
+                  if (nat.isNotEmpty && nat != _natType) {
                     setState(() => _natType = nat);
+                  }
+                  if (_natType == 'detecting') {
+                    _pollNatType();
                   }
                 },
                 title: Text(translate("Local UDP NAT type")),
@@ -1139,9 +1137,10 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   }
 
   Future<void> _pollNatType() async {
-    for (var i = 0; i < 6; i++) {
+    final gen = ++_natPollGen;
+    for (var i = 0; i < 18; i++) {
       await Future.delayed(const Duration(seconds: 1));
-      if (!mounted || _natType != 'detecting') return;
+      if (!mounted || gen != _natPollGen || _natType != 'detecting') return;
       final nat = bind.mainGetLocalOption(key: 'runtime-udp-nat-type');
       if (nat.isNotEmpty && nat != _natType) {
         setState(() => _natType = nat);

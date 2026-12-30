@@ -75,6 +75,7 @@ class _PeerTabPageState extends State<PeerTabPage>
   ];
   RelativeRect? mobileTabContextMenuPos;
   bool _showScreenWall = false;
+  bool get _canShowScreenWall => !isWeb;
 
   final isOptVisiableFixed = isOptionFixed(kOptionPeerTabVisible);
 
@@ -140,8 +141,9 @@ class _PeerTabPageState extends State<PeerTabPage>
                       child: visibleContextMenuListener(
                           _createSwitchBar(context))),
                   if (stateGlobal.isPortrait.isTrue)
-                    ..._portraitRightActions(context)
-                  else if (!(isDesktop && _showScreenWall))
+                    if (!(_canShowScreenWall && _showScreenWall))
+                      ..._portraitRightActions(context)
+                  else if (!(_canShowScreenWall && _showScreenWall))
                     ..._landscapeRightActions(context)
                 ],
               )),
@@ -166,7 +168,10 @@ class _PeerTabPageState extends State<PeerTabPage>
             highlightColor: Colors.transparent,
             child: Container(
               height: 35,
-              padding: EdgeInsets.symmetric(horizontal: useLabels ? 9 : 6),
+              padding: EdgeInsets.symmetric(
+                  horizontal: useLabels
+                      ? (MediaQuery.sizeOf(context).width < 500 ? 6 : 9)
+                      : 6),
               alignment: Alignment.center,
               // Read hover.value first so Obx always tracks it even when selected with labels.
               decoration: (hover.value && !useLabels && !selected)
@@ -222,102 +227,91 @@ class _PeerTabPageState extends State<PeerTabPage>
   Widget _createSwitchBar(BuildContext context) {
     final model = Provider.of<PeerTabModel>(context);
     var counter = -1;
-    final useLabels = MediaQuery.sizeOf(context).width >= 760;
+    final compactTabs = MediaQuery.sizeOf(context).width < 500;
     final peerTabs = ReorderableListView(
-        shrinkWrap: isDesktop,
+        shrinkWrap: true,
         buildDefaultDragHandles: false,
         onReorder: model.reorder,
         scrollDirection: Axis.horizontal,
-        physics: useLabels
-            ? const ClampingScrollPhysics()
-            : const NeverScrollableScrollPhysics(),
+        physics: const ClampingScrollPhysics(),
         children: model.visibleEnabledOrderedIndexs.map((t) {
-          final selected = !(isDesktop && _showScreenWall) && model.currentTab == t;
-          final iconColor = selected
-              ? beaconBlue
-              : MyTheme.tabbar(context).unSelectedTextColor?.withOpacity(0.5);
+          final selected =
+              !(_canShowScreenWall && _showScreenWall) && model.currentTab == t;
           final hover = false.obs;
           counter += 1;
           return ReorderableDragStartListener(
               key: ValueKey(t),
               index: counter,
-              child: Obx(() => Tooltip(
-                    preferBelow: false,
-                    message: model.tabTooltip(t),
-                    onTriggered: isMobile ? mobileShowTabVisibilityMenu : null,
-                    child: InkWell(
-                      hoverColor: Colors.transparent,
-                      splashColor: Colors.transparent,
-                      highlightColor: Colors.transparent,
+              child: Obx(() {
+                final isHover = hover.value;
+                return Tooltip(
+                  preferBelow: false,
+                  message: model.tabTooltip(t),
+                  onTriggered: isMobile ? mobileShowTabVisibilityMenu : null,
+                  child: InkWell(
+                    hoverColor: Colors.transparent,
+                    splashColor: Colors.transparent,
+                    highlightColor: Colors.transparent,
+                    child: Container(
+                      height: 35,
+                      padding: EdgeInsets.symmetric(
+                          horizontal: compactTabs ? 6 : 9),
+                      alignment: Alignment.center,
                       child: Container(
                         height: 35,
-                        padding:
-                            EdgeInsets.symmetric(horizontal: useLabels ? 9 : 6),
                         alignment: Alignment.center,
-                        // Read hover.value first so Obx always tracks it even when selected with labels.
-                        decoration: (hover.value && !useLabels && !selected)
-                            ? BoxDecoration(
-                                color: _toolbarHoverColor,
-                                borderRadius: BorderRadius.circular(6),
+                        decoration: selected
+                            ? const BoxDecoration(
+                                border: Border(
+                                  bottom:
+                                      BorderSide(width: 2, color: beaconBlue),
+                                ),
                               )
                             : null,
-                        child: Container(
-                          height: 35,
-                          alignment: Alignment.center,
-                          decoration: selected
-                              ? const BoxDecoration(
-                                  border: Border(
-                                    bottom:
-                                        BorderSide(width: 2, color: beaconBlue),
-                                  ),
-                                )
-                              : null,
-                          child: useLabels
-                              ? Text(
-                                  model.tabLabel(t),
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: selected
-                                        ? beaconBlue
-                                        : (hover.value
-                                            ? const Color(0xFF111318)
-                                            : const Color(0xFF525866)),
-                                    fontWeight: selected
-                                        ? FontWeight.w600
-                                        : FontWeight.w500,
-                                  ),
-                                )
-                              : Icon(model.tabIcon(t),
-                                  size: 18, color: iconColor),
+                        child: Text(
+                          model.tabLabel(t),
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: selected
+                                ? beaconBlue
+                                : (isHover
+                                    ? const Color(0xFF111318)
+                                    : const Color(0xFF525866)),
+                            fontWeight:
+                                selected ? FontWeight.w600 : FontWeight.w500,
+                          ),
                         ),
                       ),
-                      onTap: isOptionFixed(kOptionPeerTabIndex)
-                          ? null
-                          : () async {
-                              await handleTabSelection(t);
-                              await bind.setLocalFlutterOption(
-                                  k: kOptionPeerTabIndex, v: t.toString());
-                            },
-                      onHover: (value) => hover.value = value,
                     ),
-                  )));
+                    onTap: isOptionFixed(kOptionPeerTabIndex)
+                        ? null
+                        : () async {
+                            await handleTabSelection(t);
+                            await bind.setLocalFlutterOption(
+                                k: kOptionPeerTabIndex, v: t.toString());
+                          },
+                    onHover: (value) => hover.value = value,
+                  ),
+                );
+              }));
         }).toList());
-    if (!isDesktop) {
+    if (!_canShowScreenWall) {
       return peerTabs;
     }
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Flexible(fit: FlexFit.loose, child: peerTabs),
-        _buildScreenWallTab(context, useLabels: useLabels),
+        _buildScreenWallTab(context, useLabels: true),
       ],
     );
   }
 
   Widget _createPeersView() {
-    if (isDesktop && _showScreenWall) {
+    if (_canShowScreenWall && _showScreenWall) {
       return Expanded(
-        child: const ScreenWallView().marginSymmetric(vertical: 12.0),
+        child: const ScreenWallView()
+            .marginSymmetric(vertical: (isDesktop || isWebDesktop) ? 12.0 : 6.0),
       );
     }
     final model = Provider.of<PeerTabModel>(context);

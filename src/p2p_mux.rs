@@ -221,6 +221,17 @@ impl Drop for StreamDoneGuard {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct MuxStreamLimitError;
+
+impl std::fmt::Display for MuxStreamLimitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("mux tunnel stream limit reached")
+    }
+}
+
+impl std::error::Error for MuxStreamLimitError {}
+
 pub(crate) struct MuxSession {
     inner: Arc<MuxInner>,
 }
@@ -325,7 +336,7 @@ impl MuxSession {
                 bail!("mux tunnel is closed");
             }
             if map.len() >= MAX_STREAMS_PER_TUNNEL {
-                bail!("mux tunnel stream limit reached");
+                return Err(MuxStreamLimitError.into());
             }
             let mut id = self.inner.next_stream_id.fetch_add(1, Ordering::Relaxed);
             if id == 0 {
@@ -358,6 +369,7 @@ impl MuxSession {
             .is_err()
         {
             self.inner.remove_stream(stream_id);
+            self.inner.close_all();
             bail!("mux tunnel closed while opening stream");
         }
 
@@ -1107,5 +1119,30 @@ mod tests {
         client.close();
         drop(server_rt);
         drop(mux_rt);
+    }
+
+    #[tokio::test]
+    async fn stream_limit_error_keeps_existing_streams_alive() {
+        let (client_transport, server_transport) = loopback_tcp_pair().await.unwrap();
+        let client = MuxSession::start_client(Handle::current(), client_transport, None);
+        let (_server, mut incoming) = MuxSession::start_server(server_transport);
+
+        let mut client_streams = Vec::with_capacity(MAX_STREAMS_PER_TUNNEL);
+        let mut server_streams = Vec::with_capacity(MAX_STREAMS_PER_TUNNEL);
+        for _ in 0..MAX_STREAMS_PER_TUNNEL {
+            client_streams.push(client.open_stream(None).await.unwrap());
+            server_streams.push(incoming.recv().await.unwrap());
+        }
+
+        let err = client.open_stream(None).await.unwrap_err();
+        assert!(err.downcast_ref::<MuxStreamLimitError>().is_some());
+        assert!(!client.is_closed());
+
+        client_streams[0].write_all(b"still-alive").await.unwrap();
+        let mut buf = [0u8; 11];
+        server_streams[0].read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"still-alive");
+
+        client.close();
     }
 }

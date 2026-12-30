@@ -257,8 +257,11 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
   }
 
   updateStatus() async {
-    if ((isWindows || isMacOS || isLinux) && _natType.value == 'detecting') {
-      _natType.value = bind.mainGetLocalOption(key: 'runtime-udp-nat-type');
+    if (isWindows || isMacOS || isLinux) {
+      final nat = bind.mainGetLocalOption(key: 'runtime-udp-nat-type');
+      if (nat.isNotEmpty && nat != _natType.value) {
+        _natType.value = nat;
+      }
     }
     if (bind.isOutgoingOnly()) return;
     final status =
@@ -550,6 +553,7 @@ class _ConnectionPageState extends State<ConnectionPage>
                       final text = data?.text?.trim();
                       if (!mounted || text == null || text.isEmpty) return;
                       _idController.id = text;
+                      gFFI.peerTabModel.setActivePeerId(_idController.id);
                       fieldTextEditingController.text = _idController.text;
                       fieldFocusNode.requestFocus();
                     },
@@ -563,6 +567,7 @@ class _ConnectionPageState extends State<ConnectionPage>
               inputFormatters: [IDTextInputFormatter()],
               onChanged: (v) {
                 _idController.id = v;
+                gFFI.peerTabModel.setActivePeerId(_idController.id);
               },
               onSubmitted: (_) {
                 onConnect();
@@ -572,6 +577,7 @@ class _ConnectionPageState extends State<ConnectionPage>
       onSelected: (option) {
         setState(() {
           _idController.id = option.id;
+          gFFI.peerTabModel.setActivePeerId(option.id);
           FocusScope.of(context).unfocus();
         });
       },
@@ -718,7 +724,12 @@ class _ConnectionPageState extends State<ConnectionPage>
               return TextButton.icon(
                 onPressed: () {
                   if (loggedIn) {
-                    DesktopSettingPage.switch2page(SettingsTabKey.account);
+                    if (DesktopSettingPage.tabKeys
+                        .contains(SettingsTabKey.account)) {
+                      DesktopSettingPage.switch2page(SettingsTabKey.account);
+                    } else {
+                      logOutConfirmDialog();
+                    }
                   } else {
                     loginDialog();
                   }

@@ -1170,48 +1170,50 @@ class _TabState extends State<_Tab> with RestorationMixin {
         },
         onTap: () => widget.onTap(),
         child: Container(
+            margin: isSelected && widget.selectedBorderColor != null
+                ? const EdgeInsets.symmetric(vertical: 2, horizontal: 1)
+                : null,
             decoration: isSelected && widget.selectedBorderColor != null
                 ? BoxDecoration(
-                    border: Border(
-                      bottom: BorderSide(
-                        color: widget.selectedBorderColor!,
-                        width: 1,
-                      ),
-                    ),
-                  )
-                : null,
-            child: Container(
-              color: isSelected
-                  ? widget.selectedTabBackgroundColor
-                  : widget.unSelectedTabBackgroundColor,
-              child: Row(
-                children: [
-                  SizedBox(
-                      // _kTabBarHeight also displays normally
-                      height: _showTabBarBottomDivider(widget.tabType)
-                          ? _kTabBarHeight - 1
-                          : _kTabBarHeight,
-                      child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            _buildTabContent(),
-                            Obx((() => _CloseButton(
-                                  visible: hover.value && widget.closable,
-                                  tabSelected: isSelected,
-                                  onClose: () => widget.onClose(),
-                                )))
-                          ])).paddingOnly(left: 10, right: 5),
-                  Offstage(
-                    offstage: !showDivider,
-                    child: VerticalDivider(
+                    color: widget.selectedTabBackgroundColor,
+                    borderRadius: BorderRadius.circular(5),
+                    border: Border.all(
+                      color: widget.selectedBorderColor!,
                       width: 1,
-                      indent: _kDividerIndent,
-                      endIndent: _kDividerIndent,
-                      color: MyTheme.tabbar(context).dividerColor,
                     ),
                   )
-                ],
-              ),
+                : BoxDecoration(
+                    color: isSelected
+                        ? widget.selectedTabBackgroundColor
+                        : widget.unSelectedTabBackgroundColor,
+                  ),
+            child: Row(
+              children: [
+                SizedBox(
+                    // _kTabBarHeight also displays normally
+                    height: _showTabBarBottomDivider(widget.tabType)
+                        ? _kTabBarHeight - 1
+                        : _kTabBarHeight,
+                    child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          _buildTabContent(),
+                          Obx((() => _CloseButton(
+                                visible: hover.value && widget.closable,
+                                tabSelected: isSelected,
+                                onClose: () => widget.onClose(),
+                              )))
+                        ])).paddingOnly(left: 10, right: 5),
+                Offstage(
+                  offstage: !showDivider,
+                  child: VerticalDivider(
+                    width: 1,
+                    indent: _kDividerIndent,
+                    endIndent: _kDividerIndent,
+                    color: MyTheme.tabbar(context).dividerColor,
+                  ),
+                )
+              ],
             )),
       ),
     );

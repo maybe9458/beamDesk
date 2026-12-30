@@ -247,21 +247,15 @@ impl VpxEncoder {
         if data.len() < self.width * self.height * bpp / 8 {
             return Err(Error::FailedCall("len not enough".to_string()));
         }
-        let fmt = if self.i444 {
-            vpx_img_fmt::VPX_IMG_FMT_I444
-        } else {
-            vpx_img_fmt::VPX_IMG_FMT_I420
-        };
-
         let mut image = Default::default();
-        call_vpx_ptr!(vpx_img_wrap(
+        Self::wrap_image(
             &mut image,
-            fmt,
             self.width as _,
             self.height as _,
-            stride_align as _,
+            self.i444,
+            stride_align,
             data.as_ptr() as _,
-        ));
+        )?;
 
         call_vpx!(vpx_codec_encode(
             &mut self.ctx,
@@ -347,23 +341,43 @@ impl VpxEncoder {
         (q_min, q_max)
     }
 
-    fn get_yuvfmt(width: u32, height: u32, i444: bool) -> EncodeYuvFormat {
-        let mut img = Default::default();
+    fn wrap_image(
+        img: &mut vpx_image_t,
+        width: u32,
+        height: u32,
+        i444: bool,
+        stride_align: usize,
+        data: *mut u8,
+    ) -> Result<()> {
         let fmt = if i444 {
             vpx_img_fmt::VPX_IMG_FMT_I444
         } else {
             vpx_img_fmt::VPX_IMG_FMT_I420
         };
-        unsafe {
-            vpx_img_wrap(
-                &mut img,
-                fmt,
-                width as _,
-                height as _,
-                crate::STRIDE_ALIGN as _,
-                0x1 as _,
-            );
-        }
+        // libvpx's vpx_img_wrap does not round odd dimensions up to even for external
+        // I420 buffers, placing V at (h >> 1) chroma rows after U instead of ceil(h / 2)
+        // rows so the last U row overwrites row 0 of V.
+        let (wrap_w, wrap_h) = if i444 {
+            (width, height)
+        } else {
+            ((width + 1) & !1, (height + 1) & !1)
+        };
+        call_vpx_ptr!(vpx_img_wrap(
+            img,
+            fmt,
+            wrap_w as _,
+            wrap_h as _,
+            stride_align as _,
+            data as _,
+        ));
+        img.d_w = width;
+        img.d_h = height;
+        Ok(())
+    }
+
+    fn get_yuvfmt(width: u32, height: u32, i444: bool) -> EncodeYuvFormat {
+        let mut img = Default::default();
+        let _ = Self::wrap_image(&mut img, width, height, i444, crate::STRIDE_ALIGN, 0x1 as _);
         let pixfmt = if i444 { Pixfmt::I444 } else { Pixfmt::I420 };
         EncodeYuvFormat {
             pixfmt,
@@ -606,3 +620,104 @@ impl Drop for Image {
 }
 
 unsafe impl Send for vpx_codec_ctx_t {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base::message_proto::video_frame;
+    use crate::{codec::EncoderCfg, ImageFormat, ImageRgb};
+
+    #[test]
+    fn vpx_i420_odd_height_does_not_overwrite_top_v_row() {
+        let (w, h) = (1371u32, 1027u32);
+        let yuvfmt = VpxEncoder::get_yuvfmt(w, h, false);
+        assert_eq!(yuvfmt.w, 1372);
+        assert_eq!(yuvfmt.h, 1028);
+        assert!(yuvfmt.v - yuvfmt.u >= ((h as usize + 1) / 2) * yuvfmt.stride[1]);
+
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let idx = (y * w as usize + x) * 4;
+                if y + 1 < h as usize {
+                    bgra[idx] = 221;
+                    bgra[idx + 1] = 121;
+                    bgra[idx + 2] = 33;
+                    bgra[idx + 3] = 255;
+                } else {
+                    bgra[idx] = 10;
+                    bgra[idx + 1] = 10;
+                    bgra[idx + 2] = 10;
+                    bgra[idx + 3] = 255;
+                }
+            }
+        }
+
+        let mut yuv = vec![0u8; yuvfmt.h * yuvfmt.stride[0] * 2];
+        let res = unsafe {
+            crate::ARGBToI420(
+                bgra.as_ptr(),
+                (w * 4) as _,
+                yuv.as_mut_ptr(),
+                yuvfmt.stride[0] as _,
+                yuv[yuvfmt.u..].as_mut_ptr(),
+                yuvfmt.stride[1] as _,
+                yuv[yuvfmt.v..].as_mut_ptr(),
+                yuvfmt.stride[1] as _,
+                w as _,
+                h as _,
+            )
+        };
+        assert_eq!(res, 0);
+
+        for codec in [VpxVideoCodecId::VP9, VpxVideoCodecId::VP8] {
+            let mut enc = VpxEncoder::new(
+                EncoderCfg::VPX(VpxEncoderConfig {
+                    width: w,
+                    height: h,
+                    quality: 1.0,
+                    codec,
+                    keyframe_interval: None,
+                }),
+                false,
+            )
+            .unwrap();
+            let vf = enc.encode_to_message(EncodeInput::YUV(&yuv), 0).unwrap();
+            let encoded = match vf.union.unwrap() {
+                video_frame::Union::Vp9s(f) => f.frames,
+                video_frame::Union::Vp8s(f) => f.frames,
+                other => panic!("unexpected frame: {:?}", other),
+            };
+
+            let mut dec = VpxDecoder::new(VpxDecoderConfig { codec }).unwrap();
+            let mut rgb = ImageRgb::new(ImageFormat::ARGB, 1);
+            let mut decoded = false;
+            for f in encoded {
+                for img in dec.decode(&f.data).unwrap() {
+                    img.to(&mut rgb);
+                    decoded = true;
+                }
+            }
+            for img in dec.flush().unwrap() {
+                img.to(&mut rgb);
+                decoded = true;
+            }
+            assert!(decoded, "{:?} produced no decoded frame", codec);
+            assert_eq!((rgb.w, rgb.h), (w as usize, h as usize));
+
+            let r0 = rgb.raw[2];
+            let g0 = rgb.raw[1];
+            let r2 = rgb.raw[(2 * w as usize) * 4 + 2];
+            let g2 = rgb.raw[(2 * w as usize) * 4 + 1];
+            assert!(
+                r0.abs_diff(r2) <= 10 && g0.abs_diff(g2) <= 10,
+                "{:?} top row color drift: row0=({},{}) vs row2=({},{})",
+                codec,
+                r0,
+                g0,
+                r2,
+                g2
+            );
+        }
+    }
+}

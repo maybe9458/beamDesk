@@ -1235,6 +1235,7 @@ async fn try_open_from_pool(
         evict_shared_tunnel(peer, &tunnel);
         return None;
     }
+    let had_other_streams = tunnel.active_streams.load(Ordering::Acquire) > 0;
     match tunnel.open_secured_stream(peer, key).await {
         Ok((stream, pk)) => {
             diag_record(
@@ -1254,11 +1255,26 @@ async fn try_open_from_pool(
             ))
         }
         Err(err) => {
-            diag_record(
-                "pool",
-                format!("cached NextP2P tunnel for peer={peer} failed ({err:#}); evicting"),
-            );
-            tunnel.close();
+            let keep_tunnel = !tunnel.is_closed()
+                && (err
+                    .downcast_ref::<crate::p2p_mux::MuxStreamLimitError>()
+                    .is_some()
+                    || had_other_streams
+                    || tunnel.active_streams.load(Ordering::Acquire) > 1);
+            if keep_tunnel {
+                diag_record(
+                    "pool",
+                    format!(
+                        "cached NextP2P tunnel for peer={peer} failed to open stream ({err:#}); keeping tunnel active"
+                    ),
+                );
+            } else {
+                diag_record(
+                    "pool",
+                    format!("cached NextP2P tunnel for peer={peer} failed ({err:#}); evicting"),
+                );
+                tunnel.close();
+            }
             None
         }
     }
@@ -2113,6 +2129,18 @@ fn refresh_local_nat_type() {
 }
 
 pub(crate) fn local_nat_type() -> &'static str {
+    spawn_local_nat_probe();
+    nat_label(UDP_NAT.load(Ordering::Relaxed))
+}
+
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+pub(crate) fn trigger_local_nat_reprobe() -> &'static str {
+    if NAT_PROBE_STATE
+        .compare_exchange(2, 0, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        UDP_NAT.store(-1, Ordering::Relaxed);
+    }
     spawn_local_nat_probe();
     nat_label(UDP_NAT.load(Ordering::Relaxed))
 }

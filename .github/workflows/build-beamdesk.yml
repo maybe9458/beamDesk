@@ -369,10 +369,15 @@ jobs:
         env:
           NEXTP2P_BASE_URL: ${{ secrets.NEXTP2P_BASE_URL }}
         run: |
-          if ("${{ matrix.job.target }}" -eq "x86_64-pc-windows-msvc" -and $env:NEXTP2P_BASE_URL) {
-            $env:NEXTP2P_URL = "$($env:NEXTP2P_BASE_URL.TrimEnd('/'))/nextp2p-x86_64-pc-windows-msvc.exe"
-            $env:NEXTP2P_SHA256 = "cde1e4bdf2afb3b8f8fc0d7b622c3b016a3124fcaaee7e4e9722c90eb162a57b"
-            $env:REQUIRE_NEXTP2P = "1"
+          if ("${{ matrix.job.target }}" -eq "x86_64-pc-windows-msvc") {
+            if ($env:NEXTP2P_BASE_URL) {
+              $env:NEXTP2P_URL = "$($env:NEXTP2P_BASE_URL.TrimEnd('/'))/nextp2p-x86_64-pc-windows-msvc.exe"
+              $env:NEXTP2P_SHA256 = "59acb3f1256f40d56d4fa3ec252093c77fa30f9b1474f7c3616b5901d4e3b05e"
+              $env:REQUIRE_NEXTP2P = "1"
+            } elseif ($env:UPLOAD_ARTIFACT -eq "true") {
+              Write-Error "NEXTP2P_BASE_URL is required when publishing BeamDesk Windows releases"
+              exit 1
+            }
           }
           # Windows: build RustDesk
           # --hwcodec is shared by all Windows targets; per-target extras (e.g. --vram) come from the matrix
@@ -822,15 +827,18 @@ jobs:
             case "${{ matrix.job.target }}" in
               x86_64-apple-darwin)
                 export NEXTP2P_URL="${NEXTP2P_BASE_URL%/}/nextp2p-x86_64-apple-darwin"
-                export NEXTP2P_SHA256="d40c4899fddfe28e5632d688bb633370256b751a511d2b01e2383b742404d2b3"
+                export NEXTP2P_SHA256="7deb033f8b682a54f1b4e4fb17e6c31fc5c33eaed3b1cadd9c409983079dc7b1"
                 export REQUIRE_NEXTP2P="1"
                 ;;
               aarch64-apple-darwin)
                 export NEXTP2P_URL="${NEXTP2P_BASE_URL%/}/nextp2p-aarch64-apple-darwin"
-                export NEXTP2P_SHA256="cac2a85b646395c45ec76e95ee368696845125e96d81b211015a855b0de0621f"
+                export NEXTP2P_SHA256="19f8f6dad9296fcd9e6e8364de9e2bde171aa6c6e24de1301940d879bfd20856"
                 export REQUIRE_NEXTP2P="1"
                 ;;
             esac
+          elif [ "${UPLOAD_ARTIFACT:-}" = "true" ]; then
+            echo "::error::NEXTP2P_BASE_URL is required when publishing BeamDesk macOS releases"
+            exit 1
           fi
           ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }}
 
@@ -1144,6 +1152,9 @@ jobs:
               curl -fsSL "${NEXTP2P_BASE_URL%/}/${file}" -o "$dst"
               echo "${sha}  ${dst}" | sha256sum -c -
               chmod 0755 "$dst"
+            elif [ "${UPLOAD_ARTIFACT:-}" = "true" ]; then
+              echo "::error::NEXTP2P_BASE_URL is required when publishing BeamDesk Android releases"
+              exit 1
             fi
           }
           case ${{ matrix.job.target }} in
@@ -1151,7 +1162,7 @@ jobs:
               mkdir -p ./flutter/android/app/src/main/jniLibs/arm64-v8a
               cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/
               cp ./target/${{ matrix.job.target }}/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
-              fetch_android_nextp2p arm64-v8a nextp2p-aarch64-linux-android d1b0a442b79f18e2d3b56a4b7e7ef1ad06773a9a3f3ed6fc54910c24f074d4db
+              fetch_android_nextp2p arm64-v8a nextp2p-aarch64-linux-android a3c1b64bbde80c43fcb0d4588b6cf8ba4eebdc920bf085f01f7342afcb57a46f
               # build flutter
               pushd flutter
               flutter build apk "--${{ matrix.job.reltype }}" --target-platform android-arm64 --split-per-abi
@@ -1161,7 +1172,7 @@ jobs:
               mkdir -p ./flutter/android/app/src/main/jniLibs/armeabi-v7a
               cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/arm-linux-androideabi/libc++_shared.so ./flutter/android/app/src/main/jniLibs/armeabi-v7a/
               cp ./target/${{ matrix.job.target }}/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/armeabi-v7a/librustdesk.so
-              fetch_android_nextp2p armeabi-v7a nextp2p-armv7-linux-androideabi 031c69acdd586e7b251fab661aeaa36ea3ec4af7f8260b7b1afa21b89449aebc
+              fetch_android_nextp2p armeabi-v7a nextp2p-armv7-linux-androideabi 0cc16e2bbbd641d0ddb8a088222a1f83751abd0f7135e693341c86d6f8c51e1a
               # build flutter
               pushd flutter
               flutter build apk "--${{ matrix.job.reltype }}" --target-platform android-arm --split-per-abi
@@ -1171,7 +1182,7 @@ jobs:
               mkdir -p ./flutter/android/app/src/main/jniLibs/x86_64
               cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/x86_64/
               cp ./target/${{ matrix.job.target }}/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/x86_64/librustdesk.so
-              fetch_android_nextp2p x86_64 nextp2p-x86_64-linux-android 7b5c3c5fd65976e598d1e8cd3d832bbdc3405a9cc40fa378562ca145ce996e57
+              fetch_android_nextp2p x86_64 nextp2p-x86_64-linux-android 5717e37f19f6269b19f1c9bdb3186826a5ca42d126cf403d05b4ab872145ef19
               # build flutter
               pushd flutter
               flutter build apk "--${{ matrix.job.reltype }}" --target-platform android-x64 --split-per-abi
@@ -1188,7 +1199,7 @@ jobs:
             ;;
           esac
           popd
-          if [ -n "${NEXTP2P_BASE_URL:-}" ] && [ "${{ matrix.job.target }}" != "i686-linux-android" ]; then
+          if { [ -n "${NEXTP2P_BASE_URL:-}" ] || [ "${UPLOAD_ARTIFACT:-}" = "true" ]; } && [ "${{ matrix.job.target }}" != "i686-linux-android" ]; then
             unzip -l "beamdesk-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk" | grep -q "libnextp2p\.so" || {
               echo "::error::APK is missing libnextp2p.so"
               exit 1
@@ -1255,14 +1266,12 @@ jobs:
           files: |
             signed-apk/beamdesk-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk
 
-      - name: Publish unsigned apk package
+      - name: Require Android release signing for publish
         if: env.ANDROID_SIGNING_KEY == '' && env.UPLOAD_ARTIFACT == 'true'
-        uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
-        with:
-          prerelease: true
-          tag_name: ${{ env.TAG_NAME }}
-          files: |
-            signed-apk/beamdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.apk
+        shell: bash
+        run: |
+          echo "::error::ANDROID_SIGNING_KEY is required when publishing Android release APKs"
+          exit 1
 
 
   build-linux-x64:
@@ -1408,8 +1417,11 @@ jobs:
           if [ -n "${NEXTP2P_BASE_URL:-}" ]; then
             mkdir -p target/nextp2p-download
             curl -fsSL "${NEXTP2P_BASE_URL%/}/nextp2p-x86_64-unknown-linux-gnu" -o target/nextp2p-download/nextp2p
-            echo "200d2dab026ba61b1d62e26da28df33d9a98f44af3f1345182365052ce54d1f3  target/nextp2p-download/nextp2p" | sha256sum -c -
+            echo "d3c0be631c9ad44a5970c07472b825ec2874c0f9004efc084d088bb43b42acfe  target/nextp2p-download/nextp2p" | sha256sum -c -
             chmod 0755 target/nextp2p-download/nextp2p
+          elif [ "${UPLOAD_ARTIFACT:-}" = "true" ]; then
+            echo "::error::NEXTP2P_BASE_URL is required when publishing BeamDesk Linux releases"
+            exit 1
           fi
         shell: bash
 

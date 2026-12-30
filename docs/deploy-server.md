@@ -96,9 +96,12 @@ location = /v1/nextp2p {
 在具备独立 `nextp2p/` 源码的构建机上编译 `nextp2p-server` 并上传到 `/opt/rustdeskNext/nextp2p/`，开放 `11010/TCP`、`11011–11014/UDP`、`11011–11012/TCP`：
 
 ```bash
-cargo build --release --manifest-path nextp2p/Cargo.toml --bin nextp2p-server
+cargo build --release --manifest-path nextp2p/Cargo.toml --no-default-features --features server --bin nextp2p-server
 install -d -m 0755 /opt/rustdeskNext/nextp2p
 install -m 0755 nextp2p/target/release/nextp2p-server /opt/rustdeskNext/nextp2p/
+# 首次部署时生成生产签名密钥，将 NEXTP2P_SIGN_KEY 写入 server.key（chmod 600）
+# 并将对应的 NEXTP2P_SIGN_PUBKEY 传入客户端构建环境：
+/opt/rustdeskNext/nextp2p/nextp2p-server --keygen
 ```
 
 `/etc/systemd/system/rustdesk-nextp2p.service`：
@@ -111,7 +114,7 @@ After=network-online.target
 [Service]
 User=rustdesknext
 Group=rustdesknext
-ExecStart=/opt/rustdeskNext/nextp2p/nextp2p-server --bind 0.0.0.0 --signal-port 11010 --udp-echo-ports 11011,11012,11013,11014 --tcp-echo-ports 11011,11012
+ExecStart=/opt/rustdeskNext/nextp2p/nextp2p-server --bind 0.0.0.0 --signal-port 11010 --udp-echo-ports 11011,11012,11013,11014 --tcp-echo-ports 11011,11012 --sign-key-file /opt/rustdeskNext/nextp2p/server.key
 Restart=on-failure
 NoNewPrivileges=true
 

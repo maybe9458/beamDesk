@@ -2473,10 +2473,7 @@ impl UserDefaultConfig {
 
     pub fn get(&self, key: &str) -> String {
         match key {
-            #[cfg(any(target_os = "android", target_os = "ios"))]
             keys::OPTION_VIEW_STYLE => self.get_string(key, "adaptive", vec!["original"]),
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            keys::OPTION_VIEW_STYLE => self.get_string(key, "original", vec!["adaptive"]),
             keys::OPTION_SCROLL_STYLE => {
                 self.get_string(key, "scrollauto", vec!["scrolledge", "scrollbar"])
             }
@@ -3783,5 +3780,14 @@ mod tests {
         cfg.options
             .insert(keys::OPTION_IMAGE_QUALITY.to_string(), "high60".to_string());
         assert_eq!(cfg.get(keys::OPTION_IMAGE_QUALITY), "high60");
+    }
+
+    #[test]
+    fn test_user_default_view_style_is_adaptive() {
+        let mut cfg = UserDefaultConfig::default();
+        assert_eq!(cfg.get(keys::OPTION_VIEW_STYLE), "adaptive");
+        cfg.options
+            .insert(keys::OPTION_VIEW_STYLE.to_string(), "original".to_string());
+        assert_eq!(cfg.get(keys::OPTION_VIEW_STYLE), "original");
     }
 }
