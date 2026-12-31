@@ -866,5 +866,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Unlock", ""),
         ("Control center", ""),
         ("Pure P2P encrypted remote desktop.", ""),
+        ("Online", ""),
+        ("Offline", ""),
     ].iter().cloned().collect();
 }

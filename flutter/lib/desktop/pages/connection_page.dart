@@ -12,7 +12,6 @@ import 'package:flutter_hbb/common/widgets/login.dart';
 import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
-import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher_string.dart';
@@ -24,7 +23,6 @@ import '../../common/formatter/id_formatter.dart';
 import '../../common/widgets/peer_tab_page.dart';
 import '../../common/widgets/autocomplete.dart';
 import '../../models/platform_model.dart';
-import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 
 class OnlineStatusWidget extends StatefulWidget {
   const OnlineStatusWidget({Key? key, this.onSvcStatusChanged})
@@ -310,8 +308,6 @@ class _ConnectionPageState extends State<ConnectionPage>
   // https://github.com/flutter/flutter/issues/157244
   Iterable<Peer> _autocompleteOpts = [];
 
-  final _menuOpen = false.obs;
-
   @override
   void initState() {
     super.initState();
@@ -434,43 +430,6 @@ class _ConnectionPageState extends State<ConnectionPage>
         isViewCamera: isViewCamera,
         isTerminal: isTerminal,
         isTcpTunneling: isTcpTunneling);
-  }
-
-  MenuEntrySubMenu<String> _requestApprovalMenu(BuildContext context) {
-    MenuEntryButton<String> action(String title,
-            {bool isFileTransfer = false,
-            bool isViewCamera = false,
-            bool isTerminal = false,
-            bool isTcpTunneling = false}) =>
-        MenuEntryButton<String>(
-          childBuilder: (style) => Text(translate(title), style: style),
-          proc: () async {
-            final id = _idController.id;
-            if (!mounted) return;
-            connect(context, id,
-                loginMethod: 'request-approval',
-                isFileTransfer: isFileTransfer,
-                isViewCamera: isViewCamera,
-                isTerminal: isTerminal,
-                isTcpTunneling: isTcpTunneling);
-          },
-          padding: EdgeInsets.symmetric(horizontal: kDesktopMenuPadding.left),
-          dismissOnClicked: true,
-        );
-
-    return MenuEntrySubMenu<String>(
-      text: translate('Request approval'),
-      dismissParentOnCanceled: true,
-      padding: EdgeInsets.symmetric(horizontal: kDesktopMenuPadding.left),
-      arrowScale: MenuConfig.iconScale,
-      entries: [
-        action('Connect'),
-        action('Transfer file', isFileTransfer: true),
-        action('View camera', isViewCamera: true),
-        action('${translate('Terminal')} (beta)', isTerminal: true),
-        if (isDesktop) action('TCP tunneling', isTcpTunneling: true),
-      ],
-    );
   }
 
   /// UI for the remote ID TextField.
@@ -640,79 +599,6 @@ class _ConnectionPageState extends State<ConnectionPage>
       },
     );
 
-    Widget menuButton({required bool inline}) {
-      return Builder(builder: (buttonContext) {
-        Future<void> open() async {
-          final box = buttonContext.findRenderObject() as RenderBox;
-          final offset = box.localToGlobal(Offset(0, box.size.height));
-          _menuOpen.value = true;
-          final x = offset.dx;
-          final y = offset.dy;
-          await mod_menu
-              .showMenu(
-            context: context,
-            position: RelativeRect.fromLTRB(x, y, x, y),
-            items: [
-              ('Transfer file', () => onConnect(isFileTransfer: true)),
-              ('View camera', () => onConnect(isViewCamera: true)),
-              (
-                '${translate('Terminal')} (beta)',
-                () => onConnect(isTerminal: true)
-              ),
-              // `connect` routes this through the
-              // desktop path only; the peer card gates
-              // it the same way.
-              if (isDesktop)
-                ('TCP tunneling', () => onConnect(isTcpTunneling: true)),
-            ]
-                .map<MenuEntryBase<String>>((e) => MenuEntryButton<String>(
-                      childBuilder: (TextStyle? style) => Text(
-                        translate(e.$1),
-                        style: style,
-                      ),
-                      proc: () => e.$2(),
-                      padding: EdgeInsets.symmetric(
-                          horizontal: kDesktopMenuPadding.left),
-                      dismissOnClicked: true,
-                    ))
-                .followedBy([
-                  MenuEntryDivider<String>(),
-                  _requestApprovalMenu(context),
-                ])
-                .map((e) => e.build(
-                    context,
-                    const MenuConfig(
-                        commonColor: CustomPopupMenuTheme.commonColor,
-                        height: CustomPopupMenuTheme.height,
-                        dividerHeight: CustomPopupMenuTheme.dividerHeight)))
-                .expand((i) => i)
-                .toList(),
-            elevation: 8,
-          )
-              .whenComplete(() {
-            _menuOpen.value = false;
-          });
-        }
-
-        if (!inline) {
-          return TextButton.icon(
-            onPressed: open,
-            icon: const Icon(Icons.more_horiz),
-            label: Text(translate('More')),
-          );
-        }
-        return Obx(() => IconButton(
-              tooltip: translate('More'),
-              onPressed: open,
-              icon: Icon(
-                  _menuOpen.value
-                      ? Icons.keyboard_arrow_up
-                      : Icons.keyboard_arrow_down,
-                  color: Colors.white),
-            ));
-      });
-    }
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -741,10 +627,7 @@ class _ConnectionPageState extends State<ConnectionPage>
         ]),
         const SizedBox(height: 12),
         BeaconConnectBar(
-            field: field,
-            label: translate('Connect'),
-            onConnect: onConnect,
-            menu: menuButton(inline: true)),
+            field: field, label: translate('Connect'), onConnect: onConnect),
         const SizedBox(height: 8),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
@@ -768,7 +651,19 @@ class _ConnectionPageState extends State<ConnectionPage>
                 label: Text(translate('Terminal')),
               ),
               const SizedBox(width: 12),
-              menuButton(inline: false),
+              TextButton.icon(
+                onPressed: () => onConnect(isViewCamera: true),
+                icon: const Icon(Icons.videocam_outlined, size: 19),
+                label: Text(translate('View camera')),
+              ),
+              if (isDesktop) ...[
+                const SizedBox(width: 12),
+                TextButton.icon(
+                  onPressed: () => onConnect(isTcpTunneling: true),
+                  icon: const Icon(Icons.swap_horiz, size: 19),
+                  label: Text(translate('TCP tunneling')),
+                ),
+              ],
             ]),
           ),
         ),

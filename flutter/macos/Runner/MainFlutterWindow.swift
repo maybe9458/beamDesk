@@ -455,10 +455,17 @@ private final class SubWindowDropTargetView: NSView {
 }
 
 private final class RemoteDropSenderPillView: NSView {
+    private static let beaconBlue = NSColor(srgbRed: 0x22 / 255.0, green: 0x3E / 255.0, blue: 0xF4 / 255.0, alpha: 1.0)
+    private static let beaconSoftBg = NSColor(srgbRed: 0xEE / 255.0, green: 0xF2 / 255.0, blue: 0xFF / 255.0, alpha: 1.0)
+    private static let idleBorderColor = NSColor(srgbRed: 0xC7 / 255.0, green: 0xD2 / 255.0, blue: 0xFE / 255.0, alpha: 1.0)
+    private static let primaryInk = NSColor(srgbRed: 0x11 / 255.0, green: 0x13 / 255.0, blue: 0x18 / 255.0, alpha: 1.0)
+
+    private let badgeView = NSView()
+    private let iconView = NSImageView()
+    private let brandField = NSTextField(labelWithString: "BeamDesk")
     private let labelField = NSTextField(labelWithString: "")
-    private let iconField = NSTextField(labelWithString: "\u{2197}")
     private var hovered = false {
-        didSet { updateBorder() }
+        didSet { updateAppearance() }
     }
     var onHoverChanged: ((Bool) -> Void)?
     var onFilesDropped: (([String]) -> Void)?
@@ -466,29 +473,50 @@ private final class RemoteDropSenderPillView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.cornerRadius = frameRect.height / 2
+        layer?.cornerRadius = 14
         layer?.masksToBounds = true
-        layer?.backgroundColor = NSColor(calibratedRed: 0.99, green: 0.99, blue: 1.0, alpha: 0.96).cgColor
-        updateBorder()
 
-        iconField.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
-        iconField.textColor = NSColor(calibratedRed: 0.18, green: 0.49, blue: 0.96, alpha: 1.0)
-        iconField.translatesAutoresizingMaskIntoConstraints = false
+        badgeView.wantsLayer = true
+        badgeView.layer?.cornerRadius = 9
+        badgeView.translatesAutoresizingMaskIntoConstraints = false
+
+        iconView.imageScaling = .scaleProportionallyDown
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        badgeView.addSubview(iconView)
+
+        brandField.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        brandField.textColor = Self.beaconBlue
+        brandField.translatesAutoresizingMaskIntoConstraints = false
 
         labelField.font = NSFont.systemFont(ofSize: 13, weight: .medium)
-        labelField.textColor = NSColor(calibratedRed: 0.12, green: 0.14, blue: 0.16, alpha: 1.0)
+        labelField.textColor = Self.primaryInk
         labelField.lineBreakMode = .byTruncatingTail
         labelField.translatesAutoresizingMaskIntoConstraints = false
 
-        addSubview(iconField)
+        addSubview(badgeView)
+        addSubview(brandField)
         addSubview(labelField)
         NSLayoutConstraint.activate([
-            iconField.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
-            iconField.centerYAnchor.constraint(equalTo: centerYAnchor),
-            labelField.leadingAnchor.constraint(equalTo: iconField.trailingAnchor, constant: 8),
-            labelField.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -18),
-            labelField.centerYAnchor.constraint(equalTo: centerYAnchor),
+            badgeView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            badgeView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            badgeView.widthAnchor.constraint(equalToConstant: 36),
+            badgeView.heightAnchor.constraint(equalToConstant: 36),
+
+            iconView.centerXAnchor.constraint(equalTo: badgeView.centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: badgeView.centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 18),
+            iconView.heightAnchor.constraint(equalToConstant: 18),
+
+            brandField.leadingAnchor.constraint(equalTo: badgeView.trailingAnchor, constant: 10),
+            brandField.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -14),
+            brandField.topAnchor.constraint(equalTo: topAnchor, constant: 11),
+
+            labelField.leadingAnchor.constraint(equalTo: brandField.leadingAnchor),
+            labelField.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -14),
+            labelField.topAnchor.constraint(equalTo: brandField.bottomAnchor, constant: 2),
         ])
+
+        updateAppearance()
 
         var types: [NSPasteboard.PasteboardType] = [.fileURL]
         types.append(contentsOf: NSFilePromiseReceiver.readableDraggedTypes.map {
@@ -506,14 +534,35 @@ private final class RemoteDropSenderPillView: NSView {
         labelField.stringValue = text
     }
 
-    private func updateBorder() {
-        layer?.borderWidth = hovered ? 2.5 : 1.5
-        layer?.borderColor = NSColor(
-            calibratedRed: 0.18,
-            green: 0.49,
-            blue: 0.96,
-            alpha: hovered ? 1.0 : 0.78
-        ).cgColor
+    private func makeUploadIcon(color: NSColor) -> NSImage {
+        return NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+            color.setStroke()
+            let path = NSBezierPath()
+            path.lineWidth = 1.75
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            path.move(to: NSPoint(x: 9, y: 6.5))
+            path.line(to: NSPoint(x: 9, y: 15))
+            path.move(to: NSPoint(x: 5.5, y: 11.5))
+            path.line(to: NSPoint(x: 9, y: 15))
+            path.line(to: NSPoint(x: 12.5, y: 11.5))
+            path.move(to: NSPoint(x: 3.5, y: 6.5))
+            path.line(to: NSPoint(x: 3.5, y: 3.5))
+            path.line(to: NSPoint(x: 14.5, y: 3.5))
+            path.line(to: NSPoint(x: 14.5, y: 6.5))
+            path.stroke()
+            return true
+        }
+    }
+
+    private func updateAppearance() {
+        layer?.backgroundColor = (hovered
+            ? Self.beaconSoftBg.withAlphaComponent(0.98)
+            : NSColor.white.withAlphaComponent(0.98)).cgColor
+        layer?.borderWidth = hovered ? 2.0 : 1.5
+        layer?.borderColor = (hovered ? Self.beaconBlue : Self.idleBorderColor).cgColor
+        badgeView.layer?.backgroundColor = (hovered ? Self.beaconBlue : Self.beaconSoftBg).cgColor
+        iconView.image = makeUploadIcon(color: hovered ? .white : Self.beaconBlue)
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -599,7 +648,7 @@ private final class RemoteDropSenderController {
     static let shared = RemoteDropSenderController()
 
     private let pillWidth: CGFloat = 316
-    private let pillHeight: CGFloat = 46
+    private let pillHeight: CGFloat = 58
     private let pillMargin: CGFloat = 24
 
     private var channel: FlutterMethodChannel?

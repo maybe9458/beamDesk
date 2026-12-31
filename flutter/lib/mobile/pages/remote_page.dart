@@ -551,57 +551,61 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       : Offstage(),
                 ],
               )),
-          body: Obx(
-            () => getRawPointerAndKeyBody(Overlay(
-              initialEntries: [
-                OverlayEntry(builder: (context) {
-                  return Container(
-                    color: kColorCanvas,
-                    child: isWebDesktop
-                        ? getBodyForDesktopWithListener()
-                        : SafeArea(
-                            child:
-                                OrientationBuilder(builder: (ctx, orientation) {
-                              if (_currentOrientation != orientation) {
-                                Timer(const Duration(milliseconds: 200), () {
-                                  gFFI.dialogManager
-                                      .resetMobileActionsOverlay(ffi: gFFI);
-                                  _currentOrientation = orientation;
-                                  gFFI.canvasModel.updateViewStyle();
-                                });
-                              }
-                              final remoteCanvas = Container(
-                                color: MyTheme.canvasColor,
-                                child: inputModel.isPhysicalMouse.value
-                                    ? getBodyForMobile()
-                                    : RawTouchGestureDetectorRegion(
-                                        child: getBodyForMobile(),
-                                        ffi: gFFI,
-                                      ),
-                              );
-                              if (!isLandscape) {
-                                return remoteCanvas;
-                              }
-                              return Stack(
-                                children: [
-                                  remoteCanvas,
-                                  if (!_showGestureHelp &&
-                                      _showBar &&
-                                      gFFI.ffiModel.pi.displays.isNotEmpty)
-                                    Positioned(
-                                      left: 0,
-                                      top: 0,
-                                      bottom: 0,
-                                      child: getLeftSideBar(),
-                                    ),
-                                ],
-                              );
-                            }),
-                          ),
-                  );
-                })
-              ],
-            )),
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              Obx(
+                () => getRawPointerAndKeyBody(Overlay(
+                  initialEntries: [
+                    OverlayEntry(builder: (context) {
+                      return Container(
+                        color: kColorCanvas,
+                        child: isWebDesktop
+                            ? getBodyForDesktopWithListener()
+                            : SafeArea(
+                                child: OrientationBuilder(
+                                    builder: (ctx, orientation) {
+                                  if (_currentOrientation != orientation) {
+                                    Timer(const Duration(milliseconds: 200), () {
+                                      gFFI.dialogManager
+                                          .resetMobileActionsOverlay(ffi: gFFI);
+                                      _currentOrientation = orientation;
+                                      gFFI.canvasModel.updateViewStyle();
+                                    });
+                                  }
+                                  return Container(
+                                    color: MyTheme.canvasColor,
+                                    child: inputModel.isPhysicalMouse.value
+                                        ? getBodyForMobile()
+                                        : RawTouchGestureDetectorRegion(
+                                            child: getBodyForMobile(),
+                                            ffi: gFFI,
+                                          ),
+                                  );
+                                }),
+                              ),
+                      );
+                    })
+                  ],
+                )),
+              ),
+              if (isLandscape &&
+                  !_showGestureHelp &&
+                  !keyboardIsVisible &&
+                  _showBar)
+                Positioned(
+                  left: 0,
+                  top: 0,
+                  bottom: 0,
+                  child: Obx(() => gFFI.ffiModel.pi.displays.isNotEmpty &&
+                          gFFI.ffiModel.waitForFirstImage.isFalse
+                      ? SafeArea(
+                          right: false,
+                          child: getLeftSideBar(),
+                        )
+                      : const SizedBox.shrink()),
+                ),
+            ],
           )),
     );
   }
@@ -709,28 +713,35 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       color: MyTheme.accent,
       child: SizedBox(
         width: 56,
-        child: Column(
-          mainAxisSize: MainAxisSize.max,
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: <Widget>[
-            Expanded(
-              child: SingleChildScrollView(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final minHeight =
+                constraints.maxHeight.isFinite ? constraints.maxHeight : 0.0;
+            return SingleChildScrollView(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: minHeight),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
-                  children: _buildBarActionButtons(ffiModel),
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: <Widget>[
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: _buildBarActionButtons(ffiModel),
+                    ),
+                    Obx(() => IconButton(
+                          color: Colors.white,
+                          icon: const Icon(Icons.chevron_left),
+                          onPressed: gFFI.ffiModel.waitForFirstImage.isTrue
+                              ? null
+                              : () {
+                                  setState(() => _showBar = !_showBar);
+                                },
+                        )),
+                  ],
                 ),
               ),
-            ),
-            Obx(() => IconButton(
-                  color: Colors.white,
-                  icon: const Icon(Icons.chevron_left),
-                  onPressed: gFFI.ffiModel.waitForFirstImage.isTrue
-                      ? null
-                      : () {
-                          setState(() => _showBar = !_showBar);
-                        },
-                )),
-          ],
+            );
+          },
         ),
       ),
     );

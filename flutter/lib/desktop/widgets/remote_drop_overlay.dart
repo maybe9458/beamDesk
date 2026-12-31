@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/beacon_home.dart';
 import 'package:flutter_hbb/models/file_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -276,30 +277,52 @@ class _RemoteDropOverlayState extends State<RemoteDropOverlay> {
   }
 
   Widget _buildDropMask(BuildContext context) {
-    final accent = Theme.of(context).colorScheme.primary;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF1E222B) : Colors.white;
+    final titleColor = isDark ? Colors.white : const Color(0xFF111318);
+    final badgeBg = isDark ? beaconBlue.withOpacity(0.22) : const Color(0xFFEEF2FF);
     return Positioned.fill(
       child: IgnorePointer(
         child: Container(
-          color: Colors.black.withOpacity(0.45),
+          color: const Color(0x660F172A),
           alignment: Alignment.center,
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
+            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 22),
             decoration: BoxDecoration(
-              color: Colors.black.withOpacity(0.78),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: accent, width: 2),
+              color: cardBg,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: beaconBlue, width: 2),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x330F172A),
+                  blurRadius: 32,
+                  offset: Offset(0, 12),
+                ),
+              ],
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.file_upload_outlined, color: accent, size: 40),
-                const SizedBox(height: 10),
+                Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: badgeBg,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Icon(
+                    Icons.file_upload_outlined,
+                    color: beaconBlue,
+                    size: 26,
+                  ),
+                ),
+                const SizedBox(height: 12),
                 Text(
                   translate('Drop files to send to remote desktop'),
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w500,
+                  style: TextStyle(
+                    color: titleColor,
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ],
@@ -320,9 +343,12 @@ class _RemoteDropOverlayState extends State<RemoteDropOverlay> {
       child: Obx(() {
         final jobs = _currentTrackedJobs();
         if (jobs.isEmpty) return const SizedBox.shrink();
+        final isDark = Theme.of(context).brightness == Brightness.dark;
         final allDone = jobs.every((j) => j.state == JobState.done);
+        final anyError = jobs.any((j) => j.state == JobState.error);
         final allDownload = jobs.every((j) => j.isRemoteToLocal);
         final allUpload = jobs.every((j) => !j.isRemoteToLocal);
+        final doneCount = jobs.where((j) => j.state == JobState.done).length;
         final headerText = allDone
             ? (allDownload
                 ? translate('Saved to desktop')
@@ -330,66 +356,128 @@ class _RemoteDropOverlayState extends State<RemoteDropOverlay> {
                     ? translate('Sent to remote desktop')
                     : translate('Finished')))
             : translate('Transfer file');
-        final surface = Theme.of(context).cardColor;
-        return Material(
-          elevation: 8,
-          borderRadius: BorderRadius.circular(10),
-          color: surface.withOpacity(0.95),
-          child: Container(
-            width: 310,
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(
-                color: Theme.of(context).dividerColor.withOpacity(0.6),
+        final cardBg = isDark ? const Color(0xFF1E222B) : Colors.white;
+        final borderColor =
+            isDark ? const Color(0xFF323846) : const Color(0xFFE7E4DF);
+        final dividerColor =
+            isDark ? const Color(0xFF2B303C) : const Color(0xFFF0F2F5);
+        final titleColor = isDark ? Colors.white : const Color(0xFF111318);
+        final mutedColor =
+            isDark ? const Color(0xFF9CA3AF) : const Color(0xFF667085);
+        final Color statusColor;
+        final Color badgeBg;
+        final IconData statusIcon;
+        if (anyError) {
+          statusColor = const Color(0xFFEF4444);
+          badgeBg = isDark
+              ? const Color(0xFFEF4444).withOpacity(0.18)
+              : const Color(0xFFFEF2F2);
+          statusIcon = Icons.error_outline_rounded;
+        } else if (allDone) {
+          statusColor = const Color(0xFF10B981);
+          badgeBg = isDark
+              ? const Color(0xFF10B981).withOpacity(0.18)
+              : const Color(0xFFECFDF5);
+          statusIcon = Icons.check_circle_outline_rounded;
+        } else {
+          statusColor = beaconBlue;
+          badgeBg = isDark
+              ? beaconBlue.withOpacity(0.22)
+              : const Color(0xFFEEF2FF);
+          statusIcon = allDownload
+              ? Icons.file_download_outlined
+              : Icons.file_upload_outlined;
+        }
+        return Container(
+          width: 324,
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: borderColor),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x280F172A),
+                blurRadius: 28,
+                offset: Offset(0, 10),
               ),
-            ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Material(
+            color: Colors.transparent,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Icon(
-                      allDone
-                          ? Icons.check_circle_outline
-                          : (allDownload
-                              ? Icons.file_download_outlined
-                              : Icons.file_upload_outlined),
-                      size: 16,
-                      color: allDone
-                          ? Colors.green
-                          : Theme.of(context).colorScheme.primary,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        headerText,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 28,
+                        height: 28,
+                        decoration: BoxDecoration(
+                          color: badgeBg,
+                          borderRadius: BorderRadius.circular(8),
                         ),
-                        overflow: TextOverflow.ellipsis,
+                        child: Icon(statusIcon, size: 16, color: statusColor),
                       ),
-                    ),
-                    InkWell(
-                      onTap: _dismissCard,
-                      borderRadius: BorderRadius.circular(4),
-                      child: const Padding(
-                        padding: EdgeInsets.all(2),
-                        child: Icon(Icons.close, size: 15),
+                      const SizedBox(width: 9),
+                      Expanded(
+                        child: Text(
+                          headerText,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: titleColor,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                    ),
-                  ],
+                      if (jobs.length > 1) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: isDark
+                                ? const Color(0xFF2B303C)
+                                : const Color(0xFFF3F4F6),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '$doneCount/${jobs.length}',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: mutedColor,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      InkWell(
+                        onTap: _dismissCard,
+                        borderRadius: BorderRadius.circular(6),
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(Icons.close, size: 15, color: mutedColor),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                const SizedBox(height: 8),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 200),
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: jobs.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 6),
-                    itemBuilder: (_, index) => _buildJobRow(context, jobs[index]),
+                Divider(height: 1, thickness: 1, color: dividerColor),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 200),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: jobs.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 10),
+                      itemBuilder: (_, index) =>
+                          _buildJobRow(context, jobs[index]),
+                    ),
                   ),
                 ),
               ],
@@ -424,6 +512,12 @@ class _RemoteDropOverlayState extends State<RemoteDropOverlay> {
   }
 
   Widget _buildJobRow(BuildContext context, JobProgress job) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final titleColor = isDark ? Colors.white : const Color(0xFF1F2329);
+    final mutedColor =
+        isDark ? const Color(0xFF9CA3AF) : const Color(0xFF667085);
+    final trackColor =
+        isDark ? const Color(0xFF2B303C) : const Color(0xFFEEF2FF);
     final running =
         job.state == JobState.inProgress || job.state == JobState.none;
     final paused = job.state == JobState.paused;
@@ -443,6 +537,17 @@ class _RemoteDropOverlayState extends State<RemoteDropOverlay> {
       subtitle = job.display();
     }
 
+    final Color barColor;
+    if (job.state == JobState.error) {
+      barColor = const Color(0xFFEF4444);
+    } else if (job.state == JobState.done) {
+      barColor = const Color(0xFF10B981);
+    } else if (paused) {
+      barColor = const Color(0xFFF59E0B);
+    } else {
+      barColor = beaconBlue;
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -451,30 +556,35 @@ class _RemoteDropOverlayState extends State<RemoteDropOverlay> {
             Expanded(
               child: Text(
                 job.fileName,
-                style: const TextStyle(fontSize: 12),
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  color: titleColor,
+                ),
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 8),
             Text(
               subtitle,
               style: TextStyle(
-                fontSize: 11,
+                fontSize: 11.5,
                 color: job.state == JobState.error
-                    ? Colors.redAccent
-                    : Theme.of(context).hintColor,
+                    ? const Color(0xFFEF4444)
+                    : mutedColor,
               ),
             ),
             if (running) ...[
               const SizedBox(width: 4),
               InkWell(
                 onTap: () => _pauseJob(job),
-                borderRadius: BorderRadius.circular(4),
+                borderRadius: BorderRadius.circular(6),
                 child: Tooltip(
                   message: translate('Pause'),
-                  child: const Padding(
-                    padding: EdgeInsets.all(2),
-                    child: Icon(Icons.pause_circle_outline, size: 15),
+                  child: Padding(
+                    padding: const EdgeInsets.all(3),
+                    child: Icon(Icons.pause_rounded,
+                        size: 15, color: mutedColor),
                   ),
                 ),
               ),
@@ -482,12 +592,13 @@ class _RemoteDropOverlayState extends State<RemoteDropOverlay> {
               const SizedBox(width: 4),
               InkWell(
                 onTap: () => _resumeJob(job),
-                borderRadius: BorderRadius.circular(4),
+                borderRadius: BorderRadius.circular(6),
                 child: Tooltip(
                   message: translate('Resume'),
                   child: const Padding(
-                    padding: EdgeInsets.all(2),
-                    child: Icon(Icons.play_circle_outline, size: 15),
+                    padding: EdgeInsets.all(3),
+                    child: Icon(Icons.play_arrow_rounded,
+                        size: 15, color: beaconBlue),
                   ),
                 ),
               ),
@@ -496,29 +607,27 @@ class _RemoteDropOverlayState extends State<RemoteDropOverlay> {
               const SizedBox(width: 2),
               InkWell(
                 onTap: () => _cancelJob(job),
-                borderRadius: BorderRadius.circular(4),
+                borderRadius: BorderRadius.circular(6),
                 child: Tooltip(
                   message: translate('Cancel'),
-                  child: const Padding(
-                    padding: EdgeInsets.all(2),
-                    child: Icon(Icons.cancel_outlined, size: 14),
+                  child: Padding(
+                    padding: const EdgeInsets.all(3),
+                    child: Icon(Icons.close_rounded,
+                        size: 14, color: mutedColor),
                   ),
                 ),
               ),
             ],
           ],
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 6),
         ClipRRect(
-          borderRadius: BorderRadius.circular(2),
+          borderRadius: BorderRadius.circular(999),
           child: LinearProgressIndicator(
-            minHeight: 3,
+            minHeight: 4,
             value: progress,
-            color: job.state == JobState.error
-                ? Colors.redAccent
-                : (job.state == JobState.done
-                    ? Colors.green
-                    : (paused ? Colors.amber : null)),
+            backgroundColor: trackColor,
+            color: barColor,
           ),
         ),
       ],

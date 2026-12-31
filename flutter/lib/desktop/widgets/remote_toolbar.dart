@@ -1826,6 +1826,7 @@ class _DisplayMenu extends StatefulWidget {
   final Function(bool) setFullscreen;
   final bool asMenuEntry;
   final bool asTitlebarPill;
+  final VoidCallback? onMenuClose;
   const _DisplayMenu({
     required this.id,
     required this.ffi,
@@ -1833,6 +1834,7 @@ class _DisplayMenu extends StatefulWidget {
     required this.setFullscreen,
     this.asMenuEntry = false,
     this.asTitlebarPill = false,
+    this.onMenuClose,
   });
 
   @override
@@ -1931,6 +1933,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
       svg: "assets/display.svg",
       asMenuEntry: widget.asMenuEntry,
       asTitlebarPill: widget.asTitlebarPill,
+      onMenuClose: widget.onMenuClose,
       entryIcon: widget.asTitlebarPill
           ? Icons.display_settings_rounded
           : Icons.tune_rounded,
@@ -3261,6 +3264,7 @@ class _IconSubmenuButton extends StatefulWidget {
   final bool asTitlebarPill;
   final IconData? entryIcon;
   final String? entryLabel;
+  final VoidCallback? onMenuClose;
 
   _IconSubmenuButton({
     Key? key,
@@ -3277,6 +3281,7 @@ class _IconSubmenuButton extends StatefulWidget {
     this.asTitlebarPill = false,
     this.entryIcon,
     this.entryLabel,
+    this.onMenuClose,
   }) : super(key: key);
 
   @override
@@ -3310,6 +3315,7 @@ class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
         },
         onClose: () {
           if (mounted) setState(() => _open = false);
+          widget.onMenuClose?.call();
         },
         onHover: (value) {
           if (mounted) setState(() => hover = value);
@@ -3938,6 +3944,211 @@ class RemoteControlCenter extends StatefulWidget {
 class _RemoteControlCenterState extends State<RemoteControlCenter> {
   bool _menuOpen = false;
   bool _btnHover = false;
+  bool _privacyMenuOpen = false;
+  bool _privacyHover = false;
+  bool _high60Hover = false;
+  String _imageQuality = '';
+  String _prevNonHigh60Quality = kRemoteImageQualityBalanced;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.inFullscreenCapsule) {
+      _refreshImageQuality();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant RemoteControlCenter oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.id != widget.id ||
+        oldWidget.ffi.sessionId != widget.ffi.sessionId ||
+        (oldWidget.inFullscreenCapsule && !widget.inFullscreenCapsule)) {
+      _imageQuality = '';
+      _prevNonHigh60Quality = kRemoteImageQualityBalanced;
+      if (!widget.inFullscreenCapsule) {
+        _refreshImageQuality();
+      }
+    }
+  }
+
+  Future<void> _refreshImageQuality() async {
+    final sid = widget.ffi.sessionId;
+    final q = await bind.sessionGetImageQuality(sessionId: sid) ?? '';
+    if (!mounted || widget.ffi.sessionId != sid) return;
+    if (q.isNotEmpty && q != kRemoteImageQualityHigh60) {
+      _prevNonHigh60Quality = q;
+    }
+    if (_imageQuality != q) {
+      setState(() => _imageQuality = q);
+    }
+  }
+
+  void _scheduleRefreshImageQuality() {
+    Future<void>.delayed(
+        const Duration(milliseconds: 120), _refreshImageQuality);
+  }
+
+  Future<void> _toggleHigh60() async {
+    final sid = widget.ffi.sessionId;
+    final current =
+        await bind.sessionGetImageQuality(sessionId: sid) ?? _imageQuality;
+    if (current.isNotEmpty && current != kRemoteImageQualityHigh60) {
+      _prevNonHigh60Quality = current;
+    }
+    final next = current == kRemoteImageQualityHigh60
+        ? _prevNonHigh60Quality
+        : kRemoteImageQualityHigh60;
+    await bind.sessionSetImageQuality(sessionId: sid, value: next);
+    if (!mounted || widget.ffi.sessionId != sid) return;
+    setState(() => _imageQuality = next);
+  }
+
+  Widget _buildTitlebarPill({
+    required IconData icon,
+    double iconSize = 13,
+    required String label,
+    required bool active,
+    required bool hover,
+  }) {
+    return Container(
+      height: 24,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        color: active ? beaconBlue : Colors.white,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: active || hover ? beaconBlue : const Color(0xFFD6D9E0),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            icon,
+            size: iconSize,
+            color: active
+                ? Colors.white
+                : (hover ? beaconBlue : const Color(0xFF4B5563)),
+          ),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: active
+                  ? Colors.white
+                  : (hover ? beaconBlue : const Color(0xFF1F2329)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget? _buildQuickPrivacyMode(BuildContext context, ThemeData pillTheme) {
+    final ffiModel = Provider.of<FfiModel>(context);
+    final pi = ffiModel.pi;
+    final privacyModeState = PrivacyModeState.find(widget.id);
+    if (widget.ffi.connType != ConnType.defaultConn ||
+        (!pi.features.privacyMode && privacyModeState.isEmpty) ||
+        (!ffiModel.keyboard && privacyModeState.isEmpty)) {
+      return null;
+    }
+    final privacyModeList =
+        toolbarPrivacyMode(privacyModeState, context, widget.id, widget.ffi);
+    if (privacyModeList.isEmpty) {
+      return null;
+    }
+    final isOn = privacyModeState.isNotEmpty;
+    if (privacyModeList.length == 1) {
+      final item = privacyModeList[0];
+      final enabled = item.onChanged != null;
+      final pill = InkWell(
+        borderRadius: BorderRadius.circular(6),
+        hoverColor: Colors.transparent,
+        splashColor: Colors.transparent,
+        highlightColor: Colors.transparent,
+        onHover: enabled
+            ? (v) {
+                if (mounted) setState(() => _privacyHover = v);
+              }
+            : null,
+        onTap: enabled ? () => item.onChanged?.call(!item.value) : null,
+        child: _buildTitlebarPill(
+          icon: Icons.visibility_off_rounded,
+          label: translate('Privacy mode'),
+          active: isOn,
+          hover: enabled && _privacyHover,
+        ),
+      );
+      return enabled ? pill : Opacity(opacity: 0.5, child: pill);
+    }
+    return Theme(
+      data: pillTheme,
+      child: MenuBar(
+        children: [
+          SubmenuButton(
+            alignmentOffset: const Offset(0, 6),
+            style: const ButtonStyle(
+              minimumSize: WidgetStatePropertyAll(Size(0, 24)),
+              padding: WidgetStatePropertyAll(EdgeInsets.zero),
+              backgroundColor: WidgetStatePropertyAll(Colors.transparent),
+              overlayColor: WidgetStatePropertyAll(Colors.transparent),
+            ),
+            menuStyle: _ToolbarTheme.defaultMenuStyle(context),
+            onOpen: () {
+              if (mounted) setState(() => _privacyMenuOpen = true);
+            },
+            onClose: () {
+              if (mounted) setState(() => _privacyMenuOpen = false);
+            },
+            onHover: (v) {
+              if (mounted) setState(() => _privacyHover = v);
+            },
+            menuChildren: privacyModeList
+                .map((e) => _buildPointerTrackWidget(
+                    CkbMenuButton(
+                      value: e.value,
+                      onChanged: e.onChanged,
+                      child: e.child,
+                      ffi: widget.ffi,
+                    ),
+                    widget.ffi))
+                .toList(),
+            child: _buildTitlebarPill(
+              icon: Icons.visibility_off_rounded,
+              label: translate('Privacy mode'),
+              active: isOn || _privacyMenuOpen,
+              hover: _privacyHover,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQuickHigh60() {
+    final active = _imageQuality == kRemoteImageQualityHigh60;
+    return InkWell(
+      borderRadius: BorderRadius.circular(6),
+      hoverColor: Colors.transparent,
+      splashColor: Colors.transparent,
+      highlightColor: Colors.transparent,
+      onHover: (v) {
+        if (mounted) setState(() => _high60Hover = v);
+      },
+      onTap: _toggleHigh60,
+      child: _buildTitlebarPill(
+        icon: Icons.hd_rounded,
+        iconSize: 14,
+        label: translate('High quality (60 FPS)'),
+        active: active,
+        hover: _high60Hover,
+      ),
+    );
+  }
 
   void _setFullscreen(bool v) {
     stateGlobal.setFullscreen(v);
@@ -4217,10 +4428,16 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
 
     return Obx(() {
       final menuChildren = _buildMenuEntries(context);
+      final quickPrivacy = widget.inFullscreenCapsule
+          ? null
+          : _buildQuickPrivacyMode(context, pillTheme);
       return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           _buildQuickMute(),
+          if (quickPrivacy != null) quickPrivacy.marginOnly(right: 6),
+          if (!widget.inFullscreenCapsule)
+            _buildQuickHigh60().marginOnly(right: 6),
           Theme(
             data: pillTheme,
             child: MenuBar(
@@ -4232,6 +4449,7 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
                     state: widget.state,
                     setFullscreen: _setFullscreen,
                     asTitlebarPill: true,
+                    onMenuClose: _scheduleRefreshImageQuality,
                   ).marginOnly(right: 6),
                   _ControlMenu(
                     id: widget.id,
@@ -4255,6 +4473,9 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
                   },
                   onClose: () {
                     if (mounted) setState(() => _menuOpen = false);
+                    if (!widget.inFullscreenCapsule) {
+                      _scheduleRefreshImageQuality();
+                    }
                   },
                   onHover: (v) {
                     if (mounted) setState(() => _btnHover = v);

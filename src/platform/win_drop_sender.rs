@@ -16,9 +16,10 @@ use winapi::{
         shellapi::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP},
         wingdi::{
             CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject,
-            GetDeviceCaps, RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
-            CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, FF_SWISS, FW_MEDIUM, LOGPIXELSX,
-            OUT_DEFAULT_PRECIS, PS_SOLID, RGB, TRANSPARENT,
+            GetDeviceCaps, LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetTextColor,
+            CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, FF_SWISS,
+            FW_MEDIUM, FW_SEMIBOLD, LOGPIXELSX, OUT_DEFAULT_PRECIS, PS_NULL, PS_SOLID, RGB,
+            TRANSPARENT,
         },
         winuser::{
             BeginPaint, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
@@ -28,19 +29,20 @@ use winapi::{
             InvalidateRect, IsWindowVisible, KillTimer, LoadCursorW, MonitorFromPoint,
             PostMessageW, PtInRect, RegisterClassW, ReleaseDC, SetTimer, SetWindowPos,
             SetWindowRgn, ShowWindow, TranslateMessage, UpdateWindow, WindowFromPoint, CS_HREDRAW,
-            CS_VREDRAW, DT_CENTER, DT_SINGLELINE, DT_VCENTER, GA_ROOT, GUITHREADINFO,
-            GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE, GUI_SYSTEMMENUMODE, HWND_TOPMOST,
-            IDC_ARROW, MA_NOACTIVATE, MONITORINFO, MONITOR_DEFAULTTONEAREST, MSG, PAINTSTRUCT,
-            SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, VK_LBUTTON,
-            VK_RBUTTON, WM_COPYDATA, WM_DESTROY, WM_DROPFILES, WM_ERASEBKGND, WM_MOUSEACTIVATE,
-            WM_PAINT, WM_TIMER, WM_USER, WNDCLASSW, WS_EX_ACCEPTFILES, WS_EX_NOACTIVATE,
-            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+            CS_VREDRAW, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, GA_ROOT,
+            GUITHREADINFO, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE, GUI_SYSTEMMENUMODE,
+            HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MONITORINFO, MONITOR_DEFAULTTONEAREST, MSG,
+            PAINTSTRUCT, SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE,
+            VK_LBUTTON, VK_RBUTTON, WM_COPYDATA, WM_DESTROY, WM_DROPFILES, WM_ERASEBKGND,
+            WM_MOUSEACTIVATE, WM_PAINT, WM_TIMER, WM_USER, WNDCLASSW, WS_EX_ACCEPTFILES,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
         },
     },
 };
 
 const PILL_BASE_WIDTH: i32 = 316;
-const PILL_BASE_HEIGHT: i32 = 46;
+const PILL_BASE_HEIGHT: i32 = 58;
+const PILL_BASE_CORNER_RADIUS: i32 = 14;
 const PILL_BASE_MARGIN: i32 = 24;
 const TIMER_ID: usize = 1;
 const TIMER_INTERVAL_MS: UINT = 100;
@@ -63,7 +65,9 @@ struct DragWatchState {
     release_ticks: u8,
     pill_width: i32,
     pill_height: i32,
+    dpi_scale: f32,
     font: HFONT,
+    brand_font: HFONT,
 }
 
 impl DragWatchState {
@@ -79,7 +83,9 @@ impl DragWatchState {
             release_ticks: 0,
             pill_width: PILL_BASE_WIDTH,
             pill_height: PILL_BASE_HEIGHT,
+            dpi_scale: 1.0,
             font: null_mut(),
+            brand_font: null_mut(),
         }
     }
 }
@@ -170,8 +176,9 @@ fn run_window_thread() {
         let scale = current_dpi_scale();
         let pill_w = (PILL_BASE_WIDTH as f32 * scale).round() as i32;
         let pill_h = (PILL_BASE_HEIGHT as f32 * scale).round() as i32;
-        let radius = pill_h;
-        let font_height = -(14.0 * scale).round() as i32;
+        let corner_ellipse = ((PILL_BASE_CORNER_RADIUS * 2) as f32 * scale).round() as i32;
+        let font_height = -(13.5 * scale).round() as i32;
+        let brand_font_height = -(11.5 * scale).round() as i32;
 
         let hinstance = GetModuleHandleW(null());
         let class_name = to_wide("RustDeskRemoteDropSenderPill");
@@ -217,7 +224,14 @@ fn run_window_thread() {
         ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, null_mut());
         ChangeWindowMessageFilterEx(hwnd, WM_COPYGLOBALDATA, MSGFLT_ALLOW, null_mut());
 
-        let rgn = CreateRoundRectRgn(0, 0, pill_w + 1, pill_h + 1, radius, radius);
+        let rgn = CreateRoundRectRgn(
+            0,
+            0,
+            pill_w + 1,
+            pill_h + 1,
+            corner_ellipse,
+            corner_ellipse,
+        );
         if !rgn.is_null() {
             SetWindowRgn(hwnd, rgn, TRUE);
         }
@@ -239,11 +253,29 @@ fn run_window_thread() {
             DEFAULT_PITCH | FF_SWISS,
             face.as_ptr(),
         );
+        let brand_font = CreateFontW(
+            brand_font_height,
+            0,
+            0,
+            0,
+            FW_SEMIBOLD,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_SWISS,
+            face.as_ptr(),
+        );
         WATCH_STATE.with(|s| {
             let mut st = s.borrow_mut();
             st.pill_width = pill_w;
             st.pill_height = pill_h;
+            st.dpi_scale = scale;
             st.font = font;
+            st.brand_font = brand_font;
         });
 
         WINDOW_HWND.store(hwnd as isize, Ordering::SeqCst);
@@ -528,51 +560,132 @@ unsafe fn on_paint(hwnd: HWND) {
     let mut rect: RECT = zeroed();
     GetClientRect(hwnd, &mut rect);
 
-    let (font, hovered) = WATCH_STATE.with(|s| {
+    let (font, brand_font, hovered, scale) = WATCH_STATE.with(|s| {
         let st = s.borrow();
-        (st.font, st.hovered)
+        (st.font, st.brand_font, st.hovered, st.dpi_scale)
     });
-    let border_width = if hovered { 3 } else { 2 };
-    let border_color = if hovered {
-        RGB(28, 108, 240)
-    } else {
-        RGB(47, 124, 246)
-    };
-    let bg_color = if hovered {
-        RGB(238, 246, 255)
-    } else {
-        RGB(252, 253, 255)
-    };
+    let beacon_blue = RGB(34, 62, 244);
+    let beacon_soft = RGB(238, 242, 255);
+    let idle_border = RGB(199, 210, 254);
+    let primary_ink = RGB(17, 19, 24);
+    let white = RGB(255, 255, 255);
+
+    let border_width = ((if hovered { 2.0 } else { 1.5 }) * scale).round().max(1.0) as i32;
+    let border_color = if hovered { beacon_blue } else { idle_border };
+    let bg_color = if hovered { beacon_soft } else { white };
+    let corner_ellipse = ((PILL_BASE_CORNER_RADIUS * 2) as f32 * scale).round() as i32;
 
     let bg_brush = CreateSolidBrush(bg_color);
     let border_pen = CreatePen(PS_SOLID as i32, border_width, border_color);
     let old_brush = SelectObject(hdc, bg_brush as HGDIOBJ);
     let old_pen = SelectObject(hdc, border_pen as HGDIOBJ);
-    let radius = rect.bottom - rect.top;
-    RoundRect(hdc, 1, 1, rect.right - 1, rect.bottom - 1, radius, radius);
+    RoundRect(
+        hdc,
+        1,
+        1,
+        rect.right - 1,
+        rect.bottom - 1,
+        corner_ellipse,
+        corner_ellipse,
+    );
     SelectObject(hdc, old_brush);
     SelectObject(hdc, old_pen);
     DeleteObject(bg_brush as HGDIOBJ);
     DeleteObject(border_pen as HGDIOBJ);
 
+    // Left rounded icon badge matching BeamDesk main page cards
+    let badge_size = (36.0 * scale).round() as i32;
+    let badge_left = (12.0 * scale).round() as i32;
+    let badge_top = ((rect.bottom - rect.top) - badge_size) / 2;
+    let badge_right = badge_left + badge_size;
+    let badge_bottom = badge_top + badge_size;
+    let badge_ellipse = (18.0 * scale).round() as i32;
+
+    let badge_brush = CreateSolidBrush(if hovered { beacon_blue } else { beacon_soft });
+    let null_pen = CreatePen(PS_NULL as i32, 0, 0);
+    let old_badge_brush = SelectObject(hdc, badge_brush as HGDIOBJ);
+    let old_badge_pen = SelectObject(hdc, null_pen as HGDIOBJ);
+    RoundRect(
+        hdc,
+        badge_left,
+        badge_top,
+        badge_right,
+        badge_bottom,
+        badge_ellipse,
+        badge_ellipse,
+    );
+    SelectObject(hdc, old_badge_brush);
+    SelectObject(hdc, old_badge_pen);
+    DeleteObject(badge_brush as HGDIOBJ);
+    DeleteObject(null_pen as HGDIOBJ);
+
+    // Crisp upload-from-tray glyph inside badge
+    let stroke = (1.8 * scale).round().max(1.0) as i32;
+    let icon_pen = CreatePen(PS_SOLID as i32, stroke, if hovered { white } else { beacon_blue });
+    let old_icon_pen = SelectObject(hdc, icon_pen as HGDIOBJ);
+    let cx = (badge_left + badge_right) / 2;
+    let cy = (badge_top + badge_bottom) / 2;
+    let s = |v: f32| (v * scale).round() as i32;
+    MoveToEx(hdc, cx, cy + s(2.0), null_mut());
+    LineTo(hdc, cx, cy - s(6.5));
+    MoveToEx(hdc, cx - s(4.0), cy - s(2.5), null_mut());
+    LineTo(hdc, cx, cy - s(6.5));
+    LineTo(hdc, cx + s(4.0), cy - s(2.5));
+    MoveToEx(hdc, cx - s(6.0), cy + s(2.5), null_mut());
+    LineTo(hdc, cx - s(6.0), cy + s(6.0));
+    LineTo(hdc, cx + s(6.0), cy + s(6.0));
+    LineTo(hdc, cx + s(6.0), cy + s(2.5));
+    SelectObject(hdc, old_icon_pen);
+    DeleteObject(icon_pen as HGDIOBJ);
+
     SetBkMode(hdc, TRANSPARENT as i32);
-    SetTextColor(hdc, RGB(31, 35, 41));
+    let text_left = badge_right + (10.0 * scale).round() as i32;
+    let text_right = rect.right - (14.0 * scale).round() as i32;
+
+    let mut brand_rect = RECT {
+        left: text_left,
+        top: (9.0 * scale).round() as i32,
+        right: text_right,
+        bottom: (26.0 * scale).round() as i32,
+    };
+    SetTextColor(hdc, beacon_blue);
+    let old_brand_font = if !brand_font.is_null() {
+        SelectObject(hdc, brand_font as HGDIOBJ)
+    } else {
+        null_mut()
+    };
+    let brand_wide = to_wide("BeamDesk");
+    DrawTextW(
+        hdc,
+        brand_wide.as_ptr(),
+        -1,
+        &mut brand_rect,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+    );
+    if !old_brand_font.is_null() {
+        SelectObject(hdc, old_brand_font);
+    }
+
+    let mut label_rect = RECT {
+        left: text_left,
+        top: (26.0 * scale).round() as i32,
+        right: text_right,
+        bottom: rect.bottom - (8.0 * scale).round() as i32,
+    };
+    SetTextColor(hdc, primary_ink);
     let old_font = if !font.is_null() {
         SelectObject(hdc, font as HGDIOBJ)
     } else {
         null_mut()
     };
-    let text = format!(
-        "\u{2197}  {}",
-        crate::lang::translate("Drop files here to send to controller".to_string())
-    );
+    let text = crate::lang::translate("Drop files here to send to controller".to_string());
     let wide = to_wide(&text);
     DrawTextW(
         hdc,
         wide.as_ptr(),
         -1,
-        &mut rect,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        &mut label_rect,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
     if !old_font.is_null() {
         SelectObject(hdc, old_font);
@@ -608,12 +721,18 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_DESTROY => {
-            let font = WATCH_STATE.with(|cell| {
+            let (font, brand_font) = WATCH_STATE.with(|cell| {
                 let mut st = cell.borrow_mut();
-                std::mem::replace(&mut st.font, null_mut())
+                (
+                    std::mem::replace(&mut st.font, null_mut()),
+                    std::mem::replace(&mut st.brand_font, null_mut()),
+                )
             });
             if !font.is_null() {
                 DeleteObject(font as HGDIOBJ);
+            }
+            if !brand_font.is_null() {
+                DeleteObject(brand_font as HGDIOBJ);
             }
             0
         }
