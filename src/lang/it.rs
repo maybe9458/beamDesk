@@ -868,5 +868,11 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Pure P2P encrypted remote desktop.", ""),
         ("Online", ""),
         ("Offline", ""),
+        ("All logs", ""),
+        ("Last 10 minutes", ""),
+        ("Last 1 hour", ""),
+        ("Today", ""),
+        ("After date & time", ""),
+        ("Start date & time", ""),
    ].iter().cloned().collect();
 }

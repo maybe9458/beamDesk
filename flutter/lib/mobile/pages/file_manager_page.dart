@@ -5,11 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_breadcrumb/flutter_breadcrumb.dart';
 import 'package:flutter_hbb/models/file_model.dart';
 import 'package:get/get.dart';
-import 'package:toggle_switch/toggle_switch.dart';
 
 import '../../common.dart';
 import '../../common/widgets/dialog.dart';
 import '../../consts.dart';
+import '../../models/platform_model.dart';
 import '../../utils/android_documents.dart';
 
 class FileManagerPage extends StatefulWidget {
@@ -301,10 +301,226 @@ class _FileManagerPageState extends State<FileManagerPage> {
     super.dispose();
   }
 
+  void _showCreateFolderDialog(FileController targetController) {
+    final targetDir = targetController.directory.value;
+    final targetOptions = targetController.options.value;
+    final name = TextEditingController();
+    String? errorText;
+    gFFI.dialogManager.show((setState, close, context) {
+      name.addListener(() {
+        if (errorText != null) {
+          setState(() {
+            errorText = null;
+          });
+        }
+      });
+      return CustomAlertDialog(
+          title: Text(translate("Create Folder")),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextFormField(
+                decoration: InputDecoration(
+                  labelText: translate("Please enter the folder name"),
+                  errorText: errorText,
+                ),
+                controller: name,
+              ).workaroundFreezeLinuxMint(),
+            ],
+          ),
+          actions: [
+            dialogButton("Cancel",
+                onPressed: () => close(false), isOutline: true),
+            dialogButton("OK", onPressed: () {
+              if (name.value.text.isNotEmpty) {
+                if (!PathUtil.validName(
+                    name.value.text, targetOptions.isWindows)) {
+                  setState(() {
+                    errorText = translate("Invalid folder name");
+                  });
+                  return;
+                }
+                targetController.createDir(PathUtil.join(
+                    targetDir.path, name.value.text, targetOptions.isWindows));
+                close();
+              }
+            })
+          ]);
+    });
+  }
+
+  void _handlePaneMenuAction(bool isLocalPane, String v) {
+    setState(() => showLocal = isLocalPane);
+    final targetController =
+        isLocalPane ? model.localController : model.remoteController;
+    if (v == 'workspace' || v == 'choose_folder') {
+      _changeLocalStorage(workspace: v == 'workspace');
+    } else if (v == "refresh") {
+      targetController.refresh();
+    } else if (v == "import") {
+      _importFiles();
+    } else if (v == "import_folder") {
+      _importFolder();
+    } else if (v == "export_logs") {
+      _exportLogs();
+    } else if (v == "select") {
+      model.localController.selectedItems.clear();
+      model.remoteController.selectedItems.clear();
+      if (selectMode.value.eq(isLocalPane)) {
+        selectMode.value = SelectMode.none;
+      } else {
+        selectMode.value = isLocalPane ? SelectMode.local : SelectMode.remote;
+      }
+      setState(() {});
+    } else if (v == "folder") {
+      _showCreateFolderDialog(targetController);
+    } else if (v == "hidden") {
+      targetController.toggleShowHidden();
+    }
+  }
+
+  Widget _buildTransferActionBar() {
+    return Obx(() {
+      final localSelected = model.localController.selectedItems;
+      final remoteSelected = model.remoteController.selectedItems;
+      final localCount = localSelected.items.length;
+      final remoteCount = remoteSelected.items.length;
+      final canSend = SelectedItems.valid(localSelected.items);
+      final canReceive = SelectedItems.valid(remoteSelected.items);
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        decoration: BoxDecoration(
+          color: isDark ? const Color(0xFF1E222B) : const Color(0xFFF5F7FC),
+          border: Border(
+            bottom: BorderSide(
+              color: isDark ? const Color(0xFF2D3340) : const Color(0xFFE2E8F0),
+            ),
+          ),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: SizedBox(
+                height: 34,
+                child: ElevatedButton(
+                  style: ButtonStyle(
+                    elevation: WidgetStateProperty.all(0),
+                    padding: WidgetStateProperty.all(
+                        const EdgeInsets.symmetric(horizontal: 10)),
+                    backgroundColor: WidgetStateProperty.all(MyTheme.accent),
+                    foregroundColor: WidgetStateProperty.all(Colors.white),
+                    shape: WidgetStateProperty.all(
+                      RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                  ),
+                  onPressed: canSend
+                      ? () {
+                          final otherSideData =
+                              model.localController.getOtherSideDirectoryData();
+                          model.localController
+                              .sendFiles(localSelected, otherSideData);
+                          localSelected.clear();
+                          selectMode.value = SelectMode.none;
+                          setState(() {});
+                        }
+                      : null,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          localCount > 0
+                              ? '${translate('Send')} ($localCount)'
+                              : translate('Send'),
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      const Icon(Icons.chevron_right_rounded,
+                          size: 18, color: Colors.white),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: SizedBox(
+                height: 34,
+                child: ElevatedButton(
+                  style: ButtonStyle(
+                    elevation: WidgetStateProperty.all(0),
+                    padding: WidgetStateProperty.all(
+                        const EdgeInsets.symmetric(horizontal: 10)),
+                    backgroundColor: WidgetStateProperty.all(MyTheme.accent),
+                    foregroundColor: WidgetStateProperty.all(Colors.white),
+                    shape: WidgetStateProperty.all(
+                      RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                  ),
+                  onPressed: canReceive
+                      ? () {
+                          final otherSideData = model.remoteController
+                              .getOtherSideDirectoryData();
+                          model.remoteController
+                              .sendFiles(remoteSelected, otherSideData);
+                          remoteSelected.clear();
+                          selectMode.value = SelectMode.none;
+                          setState(() {});
+                        }
+                      : null,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.chevron_left_rounded,
+                          size: 18, color: Colors.white),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          remoteCount > 0
+                              ? '${translate('Receive')} ($remoteCount)'
+                              : translate('Receive'),
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    });
+  }
+
   @override
   Widget build(BuildContext context) => WillPopScope(
       onWillPop: () async {
-        if (selectMode.value != SelectMode.none) {
+        final hasSelection = selectMode.value != SelectMode.none ||
+            model.localController.selectedItems.items.isNotEmpty ||
+            model.remoteController.selectedItems.items.isNotEmpty;
+        if (hasSelection) {
+          model.localController.selectedItems.clear();
+          model.remoteController.selectedItems.clear();
           selectMode.value = SelectMode.none;
           setState(() {});
         } else {
@@ -313,239 +529,76 @@ class _FileManagerPageState extends State<FileManagerPage> {
         return false;
       },
       child: Scaffold(
-        // backgroundColor: MyTheme.grayBg,
         appBar: AppBar(
-          leading: Row(children: [
-            IconButton(
-                icon: Icon(Icons.close),
-                onPressed: () => clientClose(gFFI.sessionId, gFFI)),
-          ]),
+          backgroundColor: MyTheme.accent,
+          foregroundColor: Colors.white,
+          leading: IconButton(
+              icon: const Icon(Icons.close),
+              onPressed: () => clientClose(gFFI.sessionId, gFFI)),
           centerTitle: true,
-          title: ToggleSwitch(
-            initialLabelIndex: showLocal ? 0 : 1,
-            activeBgColor: [MyTheme.idColor],
-            inactiveBgColor: Theme.of(context).brightness == Brightness.light
-                ? MyTheme.grayBg
-                : null,
-            inactiveFgColor: Theme.of(context).brightness == Brightness.light
-                ? Colors.black54
-                : null,
-            totalSwitches: 2,
-            minWidth: 100,
-            fontSize: 15,
-            iconSize: 18,
-            labels: [translate("Local"), translate("Remote")],
-            icons: [Icons.phone_android_sharp, Icons.screen_share],
-            onToggle: (index) {
-              final current = showLocal ? 0 : 1;
-              if (index != current) {
-                setState(() => showLocal = !showLocal);
-              }
-            },
+          title: Text(
+            translate('Transfer file'),
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+            ),
           ),
           actions: [
-            PopupMenuButton<String>(
-                tooltip: "",
-                icon: Icon(Icons.more_vert),
-                itemBuilder: (context) {
-                  return [
-                    if (isAndroid && showLocal) ...[
-                      PopupMenuItem(
-                        value: 'workspace',
-                        child: Row(
-                          children: [
-                            Icon(Icons.storage_outlined,
-                                color: Theme.of(context).iconTheme.color),
-                            SizedBox(width: 5),
-                            Text(translate('RustDesk storage')),
-                          ],
-                        ),
-                      ),
-                      PopupMenuItem(
-                        value: 'choose_folder',
-                        child: Row(
-                          children: [
-                            Icon(Icons.folder_open_outlined,
-                                color: Theme.of(context).iconTheme.color),
-                            SizedBox(width: 5),
-                            Text('${translate('Other folders')}…'),
-                          ],
-                        ),
-                      ),
-                      const PopupMenuDivider(),
-                    ],
-                    PopupMenuItem(
-                      child: Row(
-                        children: [
-                          Icon(Icons.refresh,
-                              color: Theme.of(context).iconTheme.color),
-                          SizedBox(width: 5),
-                          Text(translate("Refresh File"))
-                        ],
-                      ),
-                      value: "refresh",
-                    ),
-                    if (isAndroid && !AndroidDocuments.isPath(currentDir.path))
-                      PopupMenuItem(
-                        enabled: showLocal && currentDir.path.isNotEmpty,
-                        value: "import",
-                        child: Row(
-                          children: [
-                            Icon(Icons.add_to_drive,
-                                color: Theme.of(context).iconTheme.color),
-                            SizedBox(width: 5),
-                            Text(translate("Add"))
-                          ],
-                        ),
-                      ),
-                    if (isAndroid && !AndroidDocuments.isPath(currentDir.path))
-                      PopupMenuItem(
-                        enabled: showLocal && currentDir.path.isNotEmpty,
-                        value: "import_folder",
-                        child: Row(
-                          children: [
-                            Icon(Icons.create_new_folder_outlined,
-                                color: Theme.of(context).iconTheme.color),
-                            SizedBox(width: 5),
-                            Text(translate("Import Folder"))
-                          ],
-                        ),
-                      ),
-                    if (isAndroid)
-                      PopupMenuItem(
-                        enabled: showLocal && currentDir.path.isNotEmpty,
-                        value: "export_logs",
-                        child: Row(
-                          children: [
-                            Icon(Icons.article_outlined,
-                                color: Theme.of(context).iconTheme.color),
-                            SizedBox(width: 5),
-                            Text(translate("Export Logs"))
-                          ],
-                        ),
-                      ),
-                    PopupMenuItem(
-                      enabled: currentDir.path != "/",
-                      child: Row(
-                        children: [
-                          Icon(Icons.check,
-                              color: Theme.of(context).iconTheme.color),
-                          SizedBox(width: 5),
-                          Text(translate("Multi Select"))
-                        ],
-                      ),
-                      value: "select",
-                    ),
-                    PopupMenuItem(
-                      enabled: currentDir.path != "/",
-                      child: Row(
-                        children: [
-                          Icon(Icons.folder_outlined,
-                              color: Theme.of(context).iconTheme.color),
-                          SizedBox(width: 5),
-                          Text(translate("Create Folder"))
-                        ],
-                      ),
-                      value: "folder",
-                    ),
-                    PopupMenuItem(
-                      enabled: currentDir.path != "/",
-                      child: Row(
-                        children: [
-                          Icon(
-                              currentOptions.showHidden
-                                  ? Icons.check_box_outlined
-                                  : Icons.check_box_outline_blank,
-                              color: Theme.of(context).iconTheme.color),
-                          SizedBox(width: 5),
-                          Text(translate("Show Hidden Files"))
-                        ],
-                      ),
-                      value: "hidden",
-                    )
-                  ];
-                },
-                onSelected: (v) {
-                  if (v == 'workspace' || v == 'choose_folder') {
-                    _changeLocalStorage(workspace: v == 'workspace');
-                  } else if (v == "refresh") {
-                    currentFileController.refresh();
-                  } else if (v == "import") {
-                    _importFiles();
-                  } else if (v == "import_folder") {
-                    _importFolder();
-                  } else if (v == "export_logs") {
-                    _exportLogs();
-                  } else if (v == "select") {
-                    model.localController.selectedItems.clear();
-                    model.remoteController.selectedItems.clear();
-                    selectMode.toggle(showLocal);
-                    setState(() {});
-                  } else if (v == "folder") {
-                    final name = TextEditingController();
-                    String? errorText;
-                    gFFI.dialogManager.show((setState, close, context) {
-                      name.addListener(() {
-                        if (errorText != null) {
-                          setState(() {
-                            errorText = null;
-                          });
-                        }
-                      });
-                      return CustomAlertDialog(
-                          title: Text(translate("Create Folder")),
-                          content: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              TextFormField(
-                                decoration: InputDecoration(
-                                  labelText:
-                                      translate("Please enter the folder name"),
-                                  errorText: errorText,
-                                ),
-                                controller: name,
-                              ).workaroundFreezeLinuxMint(),
-                            ],
-                          ),
-                          actions: [
-                            dialogButton("Cancel",
-                                onPressed: () => close(false), isOutline: true),
-                            dialogButton("OK", onPressed: () {
-                              if (name.value.text.isNotEmpty) {
-                                if (!PathUtil.validName(
-                                    name.value.text,
-                                    currentFileController
-                                        .options.value.isWindows)) {
-                                  setState(() {
-                                    errorText =
-                                        translate("Invalid folder name");
-                                  });
-                                  return;
-                                }
-                                currentFileController.createDir(PathUtil.join(
-                                    currentDir.path,
-                                    name.value.text,
-                                    currentOptions.isWindows));
-                                close();
-                              }
-                            })
-                          ]);
-                    });
-                  } else if (v == "hidden") {
-                    currentFileController.toggleShowHidden();
-                  }
-                }),
+            IconButton(
+              tooltip: translate("Refresh File"),
+              icon: const Icon(Icons.refresh),
+              onPressed: () {
+                model.localController.refresh();
+                model.remoteController.refresh();
+              },
+            ),
           ],
         ),
-        body: showLocal
-            ? FileManagerView(
-                controller: model.localController,
-                selectMode: selectMode,
-              )
-            : FileManagerView(
-                controller: model.remoteController,
-                selectMode: selectMode,
+        body: Column(
+          children: [
+            _buildTransferActionBar(),
+            Expanded(
+              child: Row(
+                children: [
+                  Expanded(
+                    child: FileManagerView(
+                      controller: model.localController,
+                      otherController: model.remoteController,
+                      selectMode: selectMode,
+                      isActivePane: showLocal,
+                      onActivate: () {
+                        if (!showLocal) setState(() => showLocal = true);
+                      },
+                      onMenuSelected: (v) => _handlePaneMenuAction(true, v),
+                      onSelectionChanged: () => setState(() {}),
+                    ),
+                  ),
+                  VerticalDivider(
+                    width: 1,
+                    thickness: 1,
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFF2D3340)
+                        : const Color(0xFFE5E7EB),
+                  ),
+                  Expanded(
+                    child: FileManagerView(
+                      controller: model.remoteController,
+                      otherController: model.localController,
+                      selectMode: selectMode,
+                      isActivePane: !showLocal,
+                      onActivate: () {
+                        if (showLocal) setState(() => showLocal = false);
+                      },
+                      onMenuSelected: (v) => _handlePaneMenuAction(false, v),
+                      onSelectionChanged: () => setState(() {}),
+                    ),
+                  ),
+                ],
               ),
+            ),
+          ],
+        ),
         bottomSheet: bottomSheet(),
       ));
 
@@ -553,94 +606,78 @@ class _FileManagerPageState extends State<FileManagerPage> {
     return Obx(() {
       final selectedItems = getActiveSelectedItems();
       final jobTable = model.jobController.jobTable;
+      final hasSelection =
+          selectedItems != null && selectedItems.items.isNotEmpty;
 
-      final localLabel = selectedItems?.isLocal == null
-          ? ""
-          : " [${selectedItems!.isLocal ? translate("Local") : translate("Remote")}]";
-      if (!(selectMode.value == SelectMode.none)) {
+      if (selectMode.value != SelectMode.none || hasSelection) {
+        final isSelectedLocal = selectedItems?.isLocal ??
+            (selectMode.value == SelectMode.local);
+        final targetController =
+            isSelectedLocal ? model.localController : model.remoteController;
+        final targetDir = targetController.directory.value;
+        final localLabel =
+            " [${isSelectedLocal ? translate("Local") : translate("Remote")}]";
         final selectedItemsLen =
             "${selectedItems?.items.length ?? 0} ${translate("items")}";
-        if (selectedItems == null ||
-            selectedItems.items.isEmpty ||
-            selectMode.value.eq(showLocal)) {
-          return BottomSheetBody(
-              leading: Icon(Icons.check),
-              title: translate("Selected"),
-              text: selectedItemsLen + localLabel,
-              onCanceled: () {
-                selectedItems?.items.clear();
-                selectMode.value = SelectMode.none;
-                setState(() {});
-              },
-              actions: [
-                if (isAndroid &&
-                    !AndroidDocuments.isPath(currentDir.path) &&
-                    selectedItems?.isLocal == true &&
-                    selectedItems?.items.isNotEmpty == true) ...[
-                  if (selectedItems!.items.length == 1 &&
-                      selectedItems!.items.single.isFile)
-                    IconButton(
-                      tooltip: translate("Save as"),
-                      icon: Icon(Icons.save_alt),
-                      onPressed: () =>
-                          _exportFile(selectedItems!.items.single),
-                    )
-                  else
-                    IconButton(
-                      tooltip: translate("Export"),
-                      icon: Icon(Icons.drive_folder_upload),
-                      onPressed: () => _exportItems(selectedItems!),
-                    ),
-                ],
+        final singleEntry =
+            selectedItems != null && selectedItems.items.length == 1
+                ? selectedItems.items.single
+                : null;
+        final canRename = singleEntry != null &&
+            !singleEntry.isDrive &&
+            versionCmp(gFFI.ffiModel.pi.version, "1.3.0") >= 0;
+
+        return BottomSheetBody(
+          leading: const Icon(Icons.check, color: Colors.white),
+          title: translate("Selected"),
+          text: selectedItemsLen + localLabel,
+          onCanceled: () {
+            model.localController.selectedItems.clear();
+            model.remoteController.selectedItems.clear();
+            selectMode.value = SelectMode.none;
+            setState(() {});
+          },
+          actions: [
+            if (isAndroid &&
+                !AndroidDocuments.isPath(targetDir.path) &&
+                isSelectedLocal &&
+                hasSelection) ...[
+              if (singleEntry != null && singleEntry.isFile)
                 IconButton(
-                  icon: Icon(Icons.compare_arrows),
-                  onPressed: () => setState(() => showLocal = !showLocal),
-                ),
-                IconButton(
-                  icon: Icon(Icons.delete_forever),
-                  onPressed: selectedItems != null
-                      ? () async {
-                          if (selectedItems.items.isNotEmpty) {
-                            await currentFileController
-                                .removeAction(selectedItems);
-                            selectedItems.items.clear();
-                            selectMode.value = SelectMode.none;
-                          }
-                        }
-                      : null,
+                  tooltip: translate("Save as"),
+                  icon: const Icon(Icons.save_alt, color: Colors.white),
+                  onPressed: () => _exportFile(singleEntry),
                 )
-              ]);
-        } else {
-          return BottomSheetBody(
-              leading: Icon(Icons.input),
-              title: translate("Paste here?"),
-              text: selectedItemsLen + localLabel,
-              onCanceled: () {
-                selectedItems.items.clear();
-                selectMode.value = SelectMode.none;
-                setState(() {});
-              },
-              actions: [
+              else
                 IconButton(
-                  icon: Icon(Icons.compare_arrows),
-                  onPressed: () => setState(() => showLocal = !showLocal),
+                  tooltip: translate("Export"),
+                  icon: const Icon(Icons.drive_folder_upload,
+                      color: Colors.white),
+                  onPressed: () => _exportItems(selectedItems),
                 ),
-                IconButton(
-                  icon: Icon(Icons.paste),
-                  onPressed: () {
-                    selectMode.value = SelectMode.none;
-                    final otherSide = showLocal
-                        ? model.remoteController
-                        : model.localController;
-                    final thisSideData =
-                        DirectoryData(currentDir, currentOptions);
-                    otherSide.sendFiles(selectedItems, thisSideData);
-                    selectedItems.items.clear();
-                    selectMode.value = SelectMode.none;
-                  },
-                )
-              ]);
-        }
+            ],
+            if (canRename)
+              IconButton(
+                tooltip: translate("Rename"),
+                icon: const Icon(Icons.edit_outlined, color: Colors.white),
+                onPressed: () {
+                  targetController.renameAction(singleEntry, isSelectedLocal);
+                },
+              ),
+            IconButton(
+              tooltip: translate("Delete"),
+              icon: const Icon(Icons.delete_forever, color: Colors.white),
+              onPressed: hasSelection
+                  ? () async {
+                      await targetController.removeAction(selectedItems);
+                      selectedItems.items.clear();
+                      selectMode.value = SelectMode.none;
+                      setState(() {});
+                    }
+                  : null,
+            ),
+          ],
+        );
       }
 
       if (jobTable.isEmpty) {
@@ -656,7 +693,14 @@ class _FileManagerPageState extends State<FileManagerPage> {
       switch (activeJob.state) {
         case JobState.inProgress:
           return BottomSheetBody(
-            leading: CircularProgressIndicator(),
+            leading: const SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(
+                color: Colors.white,
+                strokeWidth: 2.5,
+              ),
+            ),
             title: translate("Waiting"),
             text: "${readableFileSize(activeJob.speed)}/s",
             onCanceled: () {
@@ -666,14 +710,14 @@ class _FileManagerPageState extends State<FileManagerPage> {
           );
         case JobState.done:
           return BottomSheetBody(
-            leading: Icon(Icons.check),
+            leading: const Icon(Icons.check, color: Colors.white),
             title: "${translate("Successful")}!",
             text: activeJob.display(),
             onCanceled: () => jobTable.clear(),
           );
         case JobState.error:
           return BottomSheetBody(
-            leading: Icon(Icons.error),
+            leading: const Icon(Icons.error, color: Colors.white),
             title: "${translate("Error")}!",
             text: "",
             onCanceled: () => jobTable.clear(),
@@ -714,9 +758,22 @@ class _FileManagerPageState extends State<FileManagerPage> {
 
 class FileManagerView extends StatefulWidget {
   final FileController controller;
+  final FileController otherController;
   final Rx<SelectMode> selectMode;
+  final bool isActivePane;
+  final VoidCallback onActivate;
+  final ValueChanged<String> onMenuSelected;
+  final VoidCallback onSelectionChanged;
 
-  FileManagerView({required this.controller, required this.selectMode});
+  FileManagerView({
+    required this.controller,
+    required this.otherController,
+    required this.selectMode,
+    required this.isActivePane,
+    required this.onActivate,
+    required this.onMenuSelected,
+    required this.onSelectionChanged,
+  });
 
   @override
   State<StatefulWidget> createState() => _FileManagerViewState();
@@ -725,7 +782,9 @@ class FileManagerView extends StatefulWidget {
 class _FileManagerViewState extends State<FileManagerView> {
   final _listScrollController = ScrollController();
   final _breadCrumbScroller = ScrollController();
+  final _platform = ''.obs;
   late final ascending = Rx<bool>(controller.sortAscending);
+  StreamSubscription? _dirSub;
 
   bool get isLocal => widget.controller.isLocal;
   FileController get controller => widget.controller;
@@ -734,148 +793,253 @@ class _FileManagerViewState extends State<FileManagerView> {
   @override
   void initState() {
     super.initState();
-    controller.directory.listen((e) => breadCrumbScrollToEnd());
+    _loadPlatform();
+    _dirSub = controller.directory.listen((e) {
+      breadCrumbScrollToEnd();
+      if (!isLocal && _platform.value.isEmpty) {
+        _loadPlatform();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _dirSub?.cancel();
+    _listScrollController.dispose();
+    _breadCrumbScroller.dispose();
+    super.dispose();
+  }
+
+  void _loadPlatform() {
+    if (isLocal) {
+      if (isAndroid) {
+        _platform.value = kPeerPlatformAndroid;
+      } else if (isIOS || isMacOS) {
+        _platform.value = kPeerPlatformMacOS;
+      } else if (isWindows) {
+        _platform.value = kPeerPlatformWindows;
+      } else if (isLinux) {
+        _platform.value = kPeerPlatformLinux;
+      }
+      return;
+    }
+    final piPlatform = gFFI.ffiModel.pi.platform;
+    if (piPlatform.isNotEmpty) {
+      _platform.value = piPlatform;
+    }
+    bind
+        .sessionGetPlatform(sessionId: gFFI.sessionId, isRemote: true)
+        .then((p) {
+      if (mounted && p.isNotEmpty && _platform.value != p) {
+        _platform.value = p;
+      }
+    }).catchError((_) {});
+  }
+
+  String _resolvedPlatform() {
+    if (_platform.value.isNotEmpty) return _platform.value;
+    if (!isLocal) {
+      final piPlatform = gFFI.ffiModel.pi.platform;
+      if (piPlatform.isNotEmpty) return piPlatform;
+      if (controller.options.value.isWindows) return kPeerPlatformWindows;
+    }
+    return '';
+  }
+
+  Color _entryIconColor(
+    BuildContext context, {
+    required bool isFile,
+    bool isSelected = false,
+  }) {
+    if (isSelected) return Colors.white;
+    switch (_resolvedPlatform()) {
+      case kPeerPlatformAndroid:
+        return isFile ? const Color(0xFF4ADE80) : const Color(0xFF22C55E);
+      case kPeerPlatformMacOS:
+        return isFile ? const Color(0xFF60A5FA) : const Color(0xFF3B82F6);
+      case kPeerPlatformWindows:
+        return isFile ? const Color(0xFFE5A93C) : const Color(0xFFF4B400);
+      case kPeerPlatformLinux:
+        return isFile ? const Color(0xFFF28B66) : const Color(0xFFE95420);
+      default:
+        return Theme.of(context).iconTheme.color ?? const Color(0xFF6B7280);
+    }
+  }
+
+  void _toggleEntrySelection(Entry entry) {
+    widget.onActivate();
+    widget.otherController.selectedItems.clear();
+    if (_selectedItems.items.contains(entry)) {
+      _selectedItems.remove(entry);
+    } else {
+      _selectedItems.add(entry);
+    }
+    if (_selectedItems.items.isEmpty &&
+        widget.selectMode.value.eq(isLocal)) {
+      widget.selectMode.value = SelectMode.none;
+    }
+    widget.onSelectionChanged();
+    setState(() {});
   }
 
   @override
   Widget build(BuildContext context) {
-    return Column(children: [
-      headTools(),
-      Expanded(child: Obx(() {
-        final entries = controller.directory.value.entries;
-        return ListView.builder(
-          controller: _listScrollController,
-          itemCount: entries.length + 1,
-          itemBuilder: (context, index) {
-            if (index >= entries.length) {
-              return listTail();
-            }
-            var selected = false;
-            if (widget.selectMode.value != SelectMode.none) {
-              selected = _selectedItems.items.contains(entries[index]);
-            }
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTapDown: (_) => widget.onActivate(),
+      child: Column(children: [
+        headTools(),
+        Expanded(child: Obx(() {
+          final entries = controller.directory.value.entries;
+          final showCheckBox = widget.selectMode.value != SelectMode.none &&
+              widget.selectMode.value.eq(isLocal);
+          return ListView.builder(
+            controller: _listScrollController,
+            padding: const EdgeInsets.only(top: 4, bottom: 80),
+            itemCount: entries.length + 1,
+            itemBuilder: (context, index) {
+              if (index >= entries.length) {
+                return listTail();
+              }
+              final entry = entries[index];
+              final selected = _selectedItems.items.contains(entry);
+              final sizeStr = entry.isFile
+                  ? readableFileSize(entry.size.toDouble())
+                  : "";
+              final modified = entry.isDrive
+                  ? ""
+                  : entry.lastModified().toString().replaceAll(".000", "");
+              final subtitleText = sizeStr.isNotEmpty
+                  ? sizeStr
+                  : (modified.length >= 16 ? modified.substring(5, 16) : modified);
 
-            final sizeStr = entries[index].isFile
-                ? readableFileSize(entries[index].size.toDouble())
-                : "";
-
-            final showCheckBox = () {
-              return widget.selectMode.value != SelectMode.none &&
-                  widget.selectMode.value.eq(controller.selectedItems.isLocal);
-            }();
-            return Card(
-              child: ListTile(
-                leading: entries[index].isDrive
-                    ? Padding(
-                        padding: EdgeInsets.symmetric(vertical: 8),
-                        child: Image(
-                            image: iconHardDrive,
-                            fit: BoxFit.scaleDown,
-                            color: Theme.of(context)
-                                .iconTheme
-                                .color
-                                ?.withOpacity(0.7)))
-                    : Icon(
-                        entries[index].isFile
-                            ? Icons.feed_outlined
-                            : Icons.folder,
-                        size: 40),
-                title: Text(entries[index].name),
-                selected: selected,
-                subtitle: entries[index].isDrive
-                    ? null
-                    : Text(
-                        "${entries[index].lastModified().toString().replaceAll(".000", "")}   $sizeStr",
-                        style: TextStyle(fontSize: 12, color: MyTheme.darkGray),
-                      ),
-                trailing: entries[index].isDrive
-                    ? null
-                    : showCheckBox
-                        ? Checkbox(
-                            value: selected,
-                            onChanged: (v) {
-                              if (v == null) return;
-                              if (v && !selected) {
-                                _selectedItems.add(entries[index]);
-                              } else if (!v && selected) {
-                                _selectedItems.remove(entries[index]);
-                              }
-                              setState(() {});
-                            })
-                        : PopupMenuButton<String>(
-                            tooltip: "",
-                            icon: Icon(Icons.more_vert),
-                            itemBuilder: (context) {
-                              return [
-                                PopupMenuItem(
-                                  child: Text(translate("Delete")),
-                                  value: "delete",
-                                ),
-                                PopupMenuItem(
-                                  child: Text(translate("Multi Select")),
-                                  value: "multi_select",
-                                ),
-                                PopupMenuItem(
-                                  child: Text(translate("Properties")),
-                                  value: "properties",
-                                  enabled: false,
-                                ),
-                                if (!entries[index].isDrive &&
-                                    versionCmp(gFFI.ffiModel.pi.version,
-                                            "1.3.0") >=
-                                        0)
-                                  PopupMenuItem(
-                                    child: Text(translate("Rename")),
-                                    value: "rename",
-                                  )
-                              ];
-                            },
-                            onSelected: (v) {
-                              if (v == "delete") {
-                                final items = SelectedItems(isLocal: isLocal);
-                                items.add(entries[index]);
-                                controller.removeAction(items);
-                              } else if (v == "multi_select") {
-                                _selectedItems.clear();
-                                widget.selectMode.toggle(isLocal);
-                                setState(() {});
-                              } else if (v == "rename") {
-                                controller.renameAction(
-                                    entries[index], isLocal);
-                              }
-                            }),
+              return InkWell(
+                borderRadius: BorderRadius.circular(6),
                 onTap: () {
+                  widget.onActivate();
                   if (showCheckBox) {
-                    if (selected) {
-                      _selectedItems.remove(entries[index]);
-                    } else {
-                      _selectedItems.add(entries[index]);
+                    if (!entry.isDrive) {
+                      _toggleEntrySelection(entry);
                     }
-                    setState(() {});
                     return;
                   }
-                  if (entries[index].isDirectory || entries[index].isDrive) {
-                    controller.openDirectory(entries[index].path);
+                  if (entry.isDirectory || entry.isDrive) {
+                    controller.openDirectory(entry.path);
                   } else {
-                    // Perform file-related tasks.
+                    _toggleEntrySelection(entry);
                   }
                 },
-                onLongPress: entries[index].isDrive
+                onLongPress: entry.isDrive
                     ? null
                     : () {
-                        _selectedItems.clear();
-                        widget.selectMode.toggle(isLocal);
-                        if (widget.selectMode.value != SelectMode.none) {
-                          _selectedItems.add(entries[index]);
+                        widget.onActivate();
+                        widget.otherController.selectedItems.clear();
+                        if (!widget.selectMode.value.eq(isLocal)) {
+                          _selectedItems.clear();
+                          widget.selectMode.value =
+                              isLocal ? SelectMode.local : SelectMode.remote;
+                          _selectedItems.add(entry);
+                        } else {
+                          _toggleEntrySelection(entry);
                         }
+                        widget.onSelectionChanged();
                         setState(() {});
                       },
-              ),
-            );
-          },
-        );
-      }))
-    ]);
+                child: Container(
+                  margin:
+                      const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? MyTheme.accent
+                        : (isDark
+                            ? Theme.of(context).cardColor
+                            : const Color(0xFFF6F7FA)),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Row(
+                    children: [
+                      entry.isDrive
+                          ? SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: Image(
+                                image: iconHardDrive,
+                                fit: BoxFit.scaleDown,
+                                color: selected
+                                    ? Colors.white
+                                    : Theme.of(context)
+                                        .iconTheme
+                                        .color
+                                        ?.withOpacity(0.75),
+                              ),
+                            )
+                          : Icon(
+                              entry.isFile
+                                  ? Icons.description_rounded
+                                  : Icons.folder_rounded,
+                              size: 18,
+                              color: _entryIconColor(
+                                context,
+                                isFile: entry.isFile,
+                                isSelected: selected,
+                              ),
+                            ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              entry.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                                color: selected ? Colors.white : null,
+                              ),
+                            ),
+                            if (!entry.isDrive && subtitleText.isNotEmpty)
+                              Text(
+                                subtitleText,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  color: selected
+                                      ? Colors.white70
+                                      : MyTheme.darkGray,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      if (showCheckBox && !entry.isDrive)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 4),
+                          child: Icon(
+                            selected
+                                ? Icons.check_circle_rounded
+                                : Icons.radio_button_unchecked_rounded,
+                            size: 16,
+                            color: selected
+                                ? Colors.white
+                                : const Color(0xFF9CA3AF),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          );
+        }))
+      ]),
+    );
   }
 
   void breadCrumbScrollToEnd() {
@@ -889,87 +1053,296 @@ class _FileManagerViewState extends State<FileManagerView> {
     });
   }
 
-  Widget headTools() => Container(
-          child: Row(
-        children: [
-          Expanded(child: Obx(() {
-            final home = controller.options.value.home;
-            final isWindows = controller.options.value.isWindows;
-            return BreadCrumb(
-              items: getPathBreadCrumbItems(controller.shortPath, isWindows,
-                  () => controller.goToHomeDirectory(), (list) {
-                var path = "";
-                if (home.startsWith(list[0])) {
-                  // absolute path
-                  for (var item in list) {
-                    path = PathUtil.join(path, item, isWindows);
-                  }
-                } else {
-                  path += home;
-                  for (var item in list) {
-                    path = PathUtil.join(path, item, isWindows);
-                  }
-                }
-                controller.openDirectory(path);
-              }),
-              divider: Icon(Icons.chevron_right),
-              overflow: ScrollableOverflow(controller: _breadCrumbScroller),
-            );
-          })),
-          Row(
-            children: [
-              IconButton(
-                icon: Icon(Icons.arrow_back),
-                onPressed: controller.goBack,
-              ),
-              IconButton(
-                icon: Icon(Icons.arrow_upward),
-                onPressed: controller.goToParentDirectory,
-              ),
-              PopupMenuButton<SortBy>(
-                  tooltip: "",
-                  icon: Icon(Icons.sort),
-                  itemBuilder: (context) {
-                    return SortBy.values
-                        .map((e) => PopupMenuItem(
-                              child: Text(translate(e.toString())),
-                              value: e,
-                            ))
-                        .toList();
-                  },
-                  onSelected: (sortBy) {
-                    // If selecting the same sort option, flip the order
-                    // If selecting a different sort option, use ascending order
-                    if (controller.sortBy.value == sortBy) {
-                      ascending.value = !controller.sortAscending;
-                    } else {
-                      ascending.value = true;
-                    }
-                    controller.changeSortStyle(sortBy,
-                        ascending: ascending.value);
-                  }),
-            ],
-          )
-        ],
-      ));
-
-  Widget listTail() => Obx(() => Container(
-        height: 100,
-        child: Column(
-          children: [
-            Padding(
-              padding: EdgeInsets.fromLTRB(30, 5, 30, 0),
-              child: Text(
-                AndroidDocuments.displayPath(controller.directory.value.path),
-                style: TextStyle(color: MyTheme.darkGray),
+  Widget _buildPaneMenuButton() {
+    return Obx(() {
+      final dir = controller.directory.value;
+      final options = controller.options.value;
+      final iconColor = Theme.of(context).iconTheme.color;
+      return PopupMenuButton<String>(
+        tooltip: "",
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+        icon: Icon(Icons.more_vert, size: 17, color: iconColor),
+        itemBuilder: (context) => [
+          if (isAndroid && isLocal) ...[
+            PopupMenuItem(
+              value: 'workspace',
+              child: Row(
+                children: [
+                  Icon(Icons.storage_outlined, color: iconColor),
+                  const SizedBox(width: 6),
+                  Text(translate('RustDesk storage')),
+                ],
               ),
             ),
-            Padding(
-              padding: EdgeInsets.all(2),
-              child: Text(
-                "${translate("Total")}: ${controller.directory.value.entries.length} ${translate("items")}",
-                style: TextStyle(color: MyTheme.darkGray),
+            PopupMenuItem(
+              value: 'choose_folder',
+              child: Row(
+                children: [
+                  Icon(Icons.folder_open_outlined, color: iconColor),
+                  const SizedBox(width: 6),
+                  Text('${translate('Other folders')}…'),
+                ],
               ),
+            ),
+            const PopupMenuDivider(),
+          ],
+          PopupMenuItem(
+            value: "refresh",
+            child: Row(
+              children: [
+                Icon(Icons.refresh, color: iconColor),
+                const SizedBox(width: 6),
+                Text(translate("Refresh File")),
+              ],
+            ),
+          ),
+          if (isAndroid && isLocal && !AndroidDocuments.isPath(dir.path))
+            PopupMenuItem(
+              enabled: dir.path.isNotEmpty,
+              value: "import",
+              child: Row(
+                children: [
+                  Icon(Icons.add_to_drive, color: iconColor),
+                  const SizedBox(width: 6),
+                  Text(translate("Add")),
+                ],
+              ),
+            ),
+          if (isAndroid && isLocal && !AndroidDocuments.isPath(dir.path))
+            PopupMenuItem(
+              enabled: dir.path.isNotEmpty,
+              value: "import_folder",
+              child: Row(
+                children: [
+                  Icon(Icons.create_new_folder_outlined, color: iconColor),
+                  const SizedBox(width: 6),
+                  Text(translate("Import Folder")),
+                ],
+              ),
+            ),
+          if (isAndroid && isLocal)
+            PopupMenuItem(
+              enabled: dir.path.isNotEmpty,
+              value: "export_logs",
+              child: Row(
+                children: [
+                  Icon(Icons.article_outlined, color: iconColor),
+                  const SizedBox(width: 6),
+                  Text(translate("Export Logs")),
+                ],
+              ),
+            ),
+          PopupMenuItem(
+            enabled: dir.path != "/",
+            value: "select",
+            child: Row(
+              children: [
+                Icon(Icons.check, color: iconColor),
+                const SizedBox(width: 6),
+                Text(translate("Multi Select")),
+              ],
+            ),
+          ),
+          PopupMenuItem(
+            enabled: dir.path != "/",
+            value: "folder",
+            child: Row(
+              children: [
+                Icon(Icons.folder_outlined, color: iconColor),
+                const SizedBox(width: 6),
+                Text(translate("Create Folder")),
+              ],
+            ),
+          ),
+          PopupMenuItem(
+            enabled: dir.path != "/",
+            value: "hidden",
+            child: Row(
+              children: [
+                Icon(
+                  options.showHidden
+                      ? Icons.check_box_outlined
+                      : Icons.check_box_outline_blank,
+                  color: iconColor,
+                ),
+                const SizedBox(width: 6),
+                Text(translate("Show Hidden Files")),
+              ],
+            ),
+          ),
+          const PopupMenuDivider(),
+          ...SortBy.values.map(
+            (e) => PopupMenuItem<String>(
+              value: 'sort:${e.index}',
+              child: Row(
+                children: [
+                  Icon(
+                    controller.sortBy.value == e
+                        ? (ascending.value
+                            ? Icons.arrow_upward
+                            : Icons.arrow_downward)
+                        : Icons.sort,
+                    size: 18,
+                    color: iconColor,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(translate(e.toString())),
+                ],
+              ),
+            ),
+          ),
+        ],
+        onSelected: (v) {
+          if (v.startsWith('sort:')) {
+            final idx = int.tryParse(v.substring(5));
+            if (idx != null && idx >= 0 && idx < SortBy.values.length) {
+              final sortBy = SortBy.values[idx];
+              if (controller.sortBy.value == sortBy) {
+                ascending.value = !controller.sortAscending;
+              } else {
+                ascending.value = true;
+              }
+              controller.changeSortStyle(sortBy, ascending: ascending.value);
+            }
+            return;
+          }
+          widget.onMenuSelected(v);
+        },
+      );
+    });
+  }
+
+  Widget headTools() {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(
+            color: widget.isActivePane
+                ? MyTheme.accent.withOpacity(0.55)
+                : (isDark ? const Color(0xFF2D3340) : const Color(0xFFE5E7EB)),
+            width: widget.isActivePane ? 1.5 : 1,
+          ),
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(left: 6, right: 2, top: 4),
+            child: Row(
+              children: [
+                Obx(() => Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: _entryIconColor(context, isFile: false),
+                        shape: BoxShape.circle,
+                      ),
+                    )),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    translate(isLocal ? "Local" : "Remote"),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: 26,
+                  height: 26,
+                  child: IconButton(
+                    padding: EdgeInsets.zero,
+                    iconSize: 16,
+                    icon: const Icon(Icons.home_outlined),
+                    onPressed: () {
+                      widget.onActivate();
+                      controller.goToHomeDirectory();
+                    },
+                  ),
+                ),
+                SizedBox(
+                  width: 26,
+                  height: 26,
+                  child: IconButton(
+                    padding: EdgeInsets.zero,
+                    iconSize: 16,
+                    icon: const Icon(Icons.arrow_upward_rounded),
+                    onPressed: () {
+                      widget.onActivate();
+                      controller.goToParentDirectory();
+                    },
+                  ),
+                ),
+                SizedBox(
+                  width: 26,
+                  height: 26,
+                  child: _buildPaneMenuButton(),
+                ),
+              ],
+            ),
+          ),
+          SizedBox(
+            height: 24,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Obx(() {
+                  final home = controller.options.value.home;
+                  final isWindows = controller.options.value.isWindows;
+                  return BreadCrumb(
+                    items: getPathBreadCrumbItems(
+                      controller.shortPath,
+                      isWindows,
+                      () => controller.goToHomeDirectory(),
+                      (list) {
+                        var path = "";
+                        if (home.startsWith(list[0])) {
+                          for (var item in list) {
+                            path = PathUtil.join(path, item, isWindows);
+                          }
+                        } else {
+                          path += home;
+                          for (var item in list) {
+                            path = PathUtil.join(path, item, isWindows);
+                          }
+                        }
+                        controller.openDirectory(path);
+                      },
+                    ),
+                    divider: const Icon(Icons.chevron_right,
+                        size: 13, color: Color(0xFF9CA3AF)),
+                    overflow:
+                        ScrollableOverflow(controller: _breadCrumbScroller),
+                  );
+                }),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget listTail() => Obx(() => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        child: Column(
+          children: [
+            Text(
+              AndroidDocuments.displayPath(controller.directory.value.path),
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 10.5, color: MyTheme.darkGray),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              "${translate("Total")}: ${controller.directory.value.entries.length} ${translate("items")}",
+              style: const TextStyle(fontSize: 10.5, color: MyTheme.darkGray),
             )
           ],
         ),
@@ -980,17 +1353,37 @@ class _FileManagerViewState extends State<FileManagerView> {
     final list = PathUtil.split(shortPath, isWindows);
     final breadCrumbList = [
       BreadCrumbItem(
-          content: IconButton(
-        icon: Icon(Icons.home_filled),
-        onPressed: onHome,
-      ))
+        content: InkWell(
+          onTap: onHome,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+            child: Text(
+              '/',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: MyTheme.accent,
+              ),
+            ),
+          ),
+        ),
+      )
     ];
     breadCrumbList.addAll(list.asMap().entries.map((e) => BreadCrumbItem(
-        content: TextButton(
-            child: Text(e.value),
-            style:
-                ButtonStyle(minimumSize: MaterialStateProperty.all(Size(0, 0))),
-            onPressed: () => onPressed(list.sublist(0, e.key + 1))))));
+          content: InkWell(
+            onTap: () => onPressed(list.sublist(0, e.key + 1)),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+              child: Text(
+                e.value,
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  color: MyTheme.accent,
+                ),
+              ),
+            ),
+          ),
+        )));
     return breadCrumbList;
   }
 }
@@ -1012,38 +1405,52 @@ class BottomSheetBody extends StatelessWidget {
   @override
   BottomSheet build(BuildContext context) {
     // ignore: no_leading_underscores_for_local_identifiers
-    final _actions = actions ?? [];
+    final _actions = List<IconButton>.from(actions ?? []);
     return BottomSheet(
       builder: (BuildContext context) {
         return Container(
-            height: 65,
+            height: 62,
             alignment: Alignment.centerLeft,
-            decoration: BoxDecoration(
-                color: MyTheme.accent50,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(10))),
+            decoration: const BoxDecoration(
+                color: MyTheme.accent,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(12))),
             child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: 15),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
               child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Row(
-                    children: [
-                      leading,
-                      SizedBox(width: 16),
-                      Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(title, style: TextStyle(fontSize: 18)),
-                          Text(text,
-                              style: TextStyle(fontSize: 14)) // TODO color
-                        ],
-                      )
-                    ],
+                  leading,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                        Text(
+                          text,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Colors.white70,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  Row(children: () {
+                  Row(mainAxisSize: MainAxisSize.min, children: () {
                     _actions.add(IconButton(
-                      icon: Icon(Icons.cancel_outlined),
+                      icon: const Icon(Icons.cancel_outlined,
+                          color: Colors.white),
                       onPressed: onCanceled,
                     ));
                     return _actions;
@@ -1053,7 +1460,6 @@ class BottomSheetBody extends StatelessWidget {
             ));
       },
       onClosing: () {},
-      // backgroundColor: MyTheme.grayBg,
       enableDrag: false,
     );
   }

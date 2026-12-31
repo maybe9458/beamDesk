@@ -16,6 +16,7 @@ import 'package:url_launcher/url_launcher_string.dart';
 
 import '../../common.dart';
 import '../../common/widgets/dialog.dart';
+import '../../common/widgets/p2p_log_export.dart';
 import '../../common/widgets/login.dart';
 import '../../consts.dart';
 import '../../models/model.dart';
@@ -752,35 +753,6 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     final settings = SettingsList(
       sections: [
         customClientSection,
-        if (!bind.isDisableAccount())
-          SettingsSection(
-            title: Text(translate('Account')),
-            tiles: [
-              SettingsTile(
-                title: Obx(() => Text(gFFI.userModel.userName.value.isEmpty
-                    ? translate('Login')
-                    : '${translate('Logout')} (${gFFI.userModel.accountLabelWithHandle})')),
-                leading: Obx(() {
-                  final avatar = bind.mainResolveAvatarUrl(
-                      avatar: gFFI.userModel.avatar.value);
-                  return buildAvatarWidget(
-                        avatar: avatar,
-                        size: 28,
-                        borderRadius: null,
-                        fallback: Icon(Icons.person),
-                      ) ??
-                      Icon(Icons.person);
-                }),
-                onPressed: (context) {
-                  if (gFFI.userModel.userName.value.isEmpty) {
-                    loginDialog();
-                  } else {
-                    logOutConfirmDialog();
-                  }
-                },
-              ),
-            ],
-          ),
         SettingsSection(title: Text(translate("Settings")), tiles: [
           if (!disabledSettings && !_hideNetwork && !_hideServer)
             SettingsTile(
@@ -1118,7 +1090,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
               ),
             if (isAndroid)
               SettingsTile(
-                onPressed: (context) => _exportP2pLog(),
+                onPressed: (context) => _exportP2pLog(context),
                 title: Text(translate("Export P2P log")),
                 description: Text(translate("Export P2P diagnostic log")),
                 leading: Icon(Icons.download_outlined),
@@ -1149,11 +1121,14 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _exportP2pLog() async {
+  Future<void> _exportP2pLog(BuildContext dialogContext) async {
     if (_exportingP2pLog) return;
+    final selection = await showP2pLogExportOptionsDialog(dialogContext);
+    if (selection == null || !mounted) return;
     _exportingP2pLog = true;
     try {
-      final content = await bind.mainGetOption(key: 'runtime-p2p-diag-log');
+      final raw = await bind.mainGetOption(key: 'runtime-p2p-diag-log');
+      final content = filterP2pDiagLog(raw, selection.since);
       await Clipboard.setData(ClipboardData(text: content));
       String? savedPath;
       try {

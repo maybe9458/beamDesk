@@ -868,5 +868,11 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Pure P2P encrypted remote desktop.", "純 P2P 直連遠端桌面，端對端加密傳輸，簡潔高效。"),
         ("Online", "線上"),
         ("Offline", "離線"),
+        ("All logs", "全部日誌"),
+        ("Last 10 minutes", "最近 10 分鐘"),
+        ("Last 1 hour", "最近 1 小時"),
+        ("Today", "今天"),
+        ("After date & time", "指定日期時間之後"),
+        ("Start date & time", "起始日期與時間"),
     ].iter().cloned().collect();
 }

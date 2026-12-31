@@ -8,6 +8,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/beacon_home.dart';
+import 'package:flutter_hbb/common/widgets/p2p_log_export.dart';
 import 'package:flutter_hbb/common/widgets/login.dart';
 import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -47,9 +48,12 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
 
   Future<void> _exportP2pLog() async {
     if (_exportingP2pLog.value) return;
+    final selection = await showP2pLogExportOptionsDialog(context);
+    if (selection == null || !mounted) return;
     _exportingP2pLog.value = true;
     try {
-      final content = await bind.mainGetOption(key: 'runtime-p2p-diag-log');
+      final raw = await bind.mainGetOption(key: 'runtime-p2p-diag-log');
+      final content = filterP2pDiagLog(raw, selection.since);
       final now = DateTime.now();
       String two(int n) => n.toString().padLeft(2, '0');
       final ts =

@@ -296,7 +296,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
     );
     final showSideCoast = MediaQuery.sizeOf(context).width >= 340 &&
         !(isWeb && MediaQuery.sizeOf(context).width >= 760);
-    final leftColumn = Column(
+    final rightColumn = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -310,71 +310,65 @@ class _ConnectionPageState extends State<ConnectionPage> {
         const SizedBox(height: 6),
         BeaconConnectBar(
             field: field, label: translate('Connect'), onConnect: onConnect),
+        const SizedBox(height: 2),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(children: [
+            TextButton.icon(
+              style: TextButton.styleFrom(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              icon: const Icon(Icons.folder_outlined, size: 16),
+              onPressed: () =>
+                  connect(context, _idController.id, isFileTransfer: true),
+              label: Text(translate('Transfer file'),
+                  style: const TextStyle(fontSize: 12.5)),
+            ),
+            const SizedBox(width: 4),
+            TextButton.icon(
+              style: TextButton.styleFrom(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              icon: const Icon(Icons.terminal, size: 16),
+              onPressed: () =>
+                  connect(context, _idController.id, isTerminal: true),
+              label: Text(translate('Terminal'),
+                  style: const TextStyle(fontSize: 12.5)),
+            ),
+            const SizedBox(width: 4),
+            TextButton.icon(
+              style: TextButton.styleFrom(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              icon: const Icon(Icons.videocam_outlined, size: 16),
+              onPressed: () =>
+                  connect(context, _idController.id, isViewCamera: true),
+              label: Text(translate('View camera'),
+                  style: const TextStyle(fontSize: 12.5)),
+            ),
+          ]),
+        ),
       ],
     );
     final child = Padding(
       padding: const EdgeInsets.only(top: 2, bottom: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Expanded(child: leftColumn),
-              if (showSideCoast) ...[
-                const SizedBox(width: 6),
-                const SizedBox(width: 76, height: 64, child: BeaconCoast()),
-              ],
-            ],
-          ),
-          const SizedBox(height: 2),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(children: [
-              TextButton.icon(
-                style: TextButton.styleFrom(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                icon: const Icon(Icons.folder_outlined, size: 17),
-                onPressed: () =>
-                    connect(context, _idController.id, isFileTransfer: true),
-                label: Text(translate('Transfer file'),
-                    style: const TextStyle(fontSize: 13)),
-              ),
-              const SizedBox(width: 8),
-              TextButton.icon(
-                style: TextButton.styleFrom(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                icon: const Icon(Icons.terminal, size: 17),
-                onPressed: () =>
-                    connect(context, _idController.id, isTerminal: true),
-                label: Text(translate('Terminal'),
-                    style: const TextStyle(fontSize: 13)),
-              ),
-              const SizedBox(width: 8),
-              TextButton.icon(
-                style: TextButton.styleFrom(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                icon: const Icon(Icons.videocam_outlined, size: 17),
-                onPressed: () =>
-                    connect(context, _idController.id, isViewCamera: true),
-                label: Text(translate('View camera'),
-                    style: const TextStyle(fontSize: 13)),
-              ),
-            ]),
-          ),
+          if (showSideCoast) ...[
+            const SizedBox(width: 82, height: 88, child: BeaconCoast()),
+            const SizedBox(width: 8),
+          ],
+          Expanded(child: rightColumn),
         ],
       ),
     );

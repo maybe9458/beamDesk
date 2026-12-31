@@ -3947,6 +3947,12 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
   bool _privacyMenuOpen = false;
   bool _privacyHover = false;
   bool _high60Hover = false;
+  bool _shotHover = false;
+  bool _recordHover = false;
+  bool _shotFlash = false;
+  Timer? _shotFlashTimer;
+  Timer? _recordTicker;
+  DateTime? _recordStartAt;
   String _imageQuality = '';
   String _prevNonHigh60Quality = kRemoteImageQualityBalanced;
 
@@ -3959,6 +3965,13 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
   }
 
   @override
+  void dispose() {
+    _shotFlashTimer?.cancel();
+    _recordTicker?.cancel();
+    super.dispose();
+  }
+
+  @override
   void didUpdateWidget(covariant RemoteControlCenter oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.id != widget.id ||
@@ -3966,6 +3979,12 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
         (oldWidget.inFullscreenCapsule && !widget.inFullscreenCapsule)) {
       _imageQuality = '';
       _prevNonHigh60Quality = kRemoteImageQualityBalanced;
+      _shotFlash = false;
+      _shotFlashTimer?.cancel();
+      _shotFlashTimer = null;
+      _recordTicker?.cancel();
+      _recordTicker = null;
+      _recordStartAt = null;
       if (!widget.inFullscreenCapsule) {
         _refreshImageQuality();
       }
@@ -4125,6 +4144,212 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  void _syncRecordTicker(bool isRecording) {
+    if (isRecording) {
+      _recordStartAt ??= DateTime.now();
+      _recordTicker ??= Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) setState(() {});
+      });
+    } else {
+      _recordTicker?.cancel();
+      _recordTicker = null;
+      _recordStartAt = null;
+    }
+  }
+
+  String _formatRecordDuration() {
+    final start = _recordStartAt;
+    final secs = start == null
+        ? 0
+        : DateTime.now().difference(start).inSeconds.clamp(0, 359999);
+    final m = (secs ~/ 60).toString().padLeft(2, '0');
+    final s = (secs % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  Widget? _buildQuickScreenshot(BuildContext context) {
+    if (!isDesktop ||
+        (widget.ffi.connType != ConnType.defaultConn &&
+            widget.ffi.connType != ConnType.viewCamera)) {
+      return null;
+    }
+    final isSupported = bind.sessionGetCommonSync(
+        sessionId: widget.ffi.sessionId,
+        key: 'is_screenshot_supported',
+        param: '');
+    if (isSupported != 'true') {
+      return null;
+    }
+    final ffiModel = Provider.of<FfiModel>(context);
+    final busy = ffiModel.timerScreenshot != null;
+    return Tooltip(
+      message: translate(busy ? 'Taking screenshot' : 'Take screenshot'),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(6),
+        hoverColor: Colors.transparent,
+        splashColor: Colors.transparent,
+        highlightColor: Colors.transparent,
+        onHover: (v) {
+          if (mounted) setState(() => _shotHover = v);
+        },
+        onTap: busy
+            ? null
+            : () {
+                if (ffiModel.timerScreenshot != null) return;
+                final pi = ffiModel.pi;
+                if (pi.currentDisplay == kAllDisplayValue) {
+                  msgBox(
+                    widget.ffi.sessionId,
+                    'custom-nook-nocancel-hasclose-info',
+                    'Take screenshot',
+                    'screenshot-merged-screen-not-supported-tip',
+                    '',
+                    widget.ffi.dialogManager,
+                  );
+                  return;
+                }
+                bind.sessionTakeScreenshot(
+                  sessionId: widget.ffi.sessionId,
+                  display: pi.currentDisplay,
+                );
+                ffiModel.timerScreenshot =
+                    Timer(const Duration(seconds: 30), () {
+                  ffiModel.timerScreenshot = null;
+                  if (mounted) setState(() {});
+                });
+                _shotFlashTimer?.cancel();
+                setState(() => _shotFlash = true);
+                _shotFlashTimer =
+                    Timer(const Duration(milliseconds: 1200), () {
+                  if (mounted) setState(() => _shotFlash = false);
+                });
+              },
+        child: Container(
+          width: 24,
+          height: 24,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: _shotFlash
+                ? const Color(0xFFF0FDF4)
+                : (_shotHover ? const Color(0xFFEEF2FF) : Colors.transparent),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Icon(
+            _shotFlash ? Icons.check_rounded : Icons.photo_camera_outlined,
+            size: 15,
+            color: _shotFlash
+                ? const Color(0xFF16A34A)
+                : (_shotHover ? beaconBlue : const Color(0xFF525866)),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget? _buildQuickRecord(BuildContext context) {
+    final ffiModel = Provider.of<FfiModel>(context);
+    final recordingModel = Provider.of<RecordingModel>(context);
+    final hideRecordingButton =
+        bind.mainGetLocalOption(key: kOptionHideRecordingButton) == 'Y';
+    final showRecording = !isWeb &&
+        !hideRecordingButton &&
+        (recordingModel.start || ffiModel.permissions['recording'] != false);
+    if (!showRecording) {
+      _syncRecordTicker(false);
+      return null;
+    }
+    final isRecording = recordingModel.start;
+    _syncRecordTicker(isRecording);
+    if (isRecording) {
+      final elapsedSecs = _recordStartAt == null
+          ? 0
+          : DateTime.now().difference(_recordStartAt!).inSeconds;
+      return Tooltip(
+        message: translate('Stop session recording'),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(6),
+          hoverColor: Colors.transparent,
+          splashColor: Colors.transparent,
+          highlightColor: Colors.transparent,
+          onHover: (v) {
+            if (mounted) setState(() => _recordHover = v);
+          },
+          onTap: () => recordingModel.toggle(),
+          child: Container(
+            height: 24,
+            padding: const EdgeInsets.symmetric(horizontal: 7),
+            decoration: BoxDecoration(
+              color: _recordHover
+                  ? const Color(0xFFFEE2E2)
+                  : const Color(0xFFFEF2F2),
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(
+                color: _recordHover
+                    ? const Color(0xFFDC2626)
+                    : const Color(0xFFEF4444),
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AnimatedOpacity(
+                  opacity: elapsedSecs.isEven ? 1.0 : 0.3,
+                  duration: const Duration(milliseconds: 450),
+                  child: Container(
+                    width: 7,
+                    height: 7,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFFDC2626),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  _formatRecordDuration(),
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFFDC2626),
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Tooltip(
+      message: translate('Start session recording'),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(6),
+        hoverColor: Colors.transparent,
+        splashColor: Colors.transparent,
+        highlightColor: Colors.transparent,
+        onHover: (v) {
+          if (mounted) setState(() => _recordHover = v);
+        },
+        onTap: () => recordingModel.toggle(),
+        child: Container(
+          width: 24,
+          height: 24,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: _recordHover ? const Color(0xFFEEF2FF) : Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Icon(
+            Icons.radio_button_checked_rounded,
+            size: 15,
+            color: _recordHover ? beaconBlue : const Color(0xFF525866),
+          ),
+        ),
       ),
     );
   }
@@ -4428,13 +4653,33 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
 
     return Obx(() {
       final menuChildren = _buildMenuEntries(context);
+      final quickShot = widget.inFullscreenCapsule
+          ? null
+          : _buildQuickScreenshot(context);
+      final quickRecord = widget.inFullscreenCapsule
+          ? null
+          : _buildQuickRecord(context);
       final quickPrivacy = widget.inFullscreenCapsule
           ? null
           : _buildQuickPrivacyMode(context, pillTheme);
+      final showMute = widget.showQuickMute &&
+          widget.ffi.connType == ConnType.defaultConn &&
+          widget.ffi.ffiModel.permissions['audio'] != false;
+      final hasLeftMediaTools =
+          quickShot != null || quickRecord != null || showMute;
       return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (quickShot != null) quickShot.marginOnly(right: 4),
+          if (quickRecord != null) quickRecord.marginOnly(right: 4),
           _buildQuickMute(),
+          if (!widget.inFullscreenCapsule && hasLeftMediaTools)
+            Container(
+              width: 1,
+              height: 14,
+              margin: const EdgeInsets.only(right: 6),
+              color: const Color(0xFFE5E7EB),
+            ),
           if (quickPrivacy != null) quickPrivacy.marginOnly(right: 6),
           if (!widget.inFullscreenCapsule)
             _buildQuickHigh60().marginOnly(right: 6),

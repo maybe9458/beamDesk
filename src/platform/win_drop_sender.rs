@@ -7,34 +7,34 @@ use std::{
     sync::atomic::{AtomicBool, AtomicIsize, Ordering},
 };
 use winapi::{
+    ctypes::c_void,
     shared::{
         minwindef::{DWORD, FALSE, LPARAM, LRESULT, TRUE, UINT, WPARAM},
-        windef::{HFONT, HGDIOBJ, HWND, POINT, RECT},
+        windef::{HFONT, HGDIOBJ, HWND, POINT, RECT, SIZE},
     },
     um::{
         libloaderapi::GetModuleHandleW,
         shellapi::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP},
         wingdi::{
-            CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject,
-            GetDeviceCaps, LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetTextColor,
-            CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, FF_SWISS,
-            FW_MEDIUM, FW_SEMIBOLD, LOGPIXELSX, OUT_DEFAULT_PRECIS, PS_NULL, PS_SOLID, RGB,
-            TRANSPARENT,
+            CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, GdiFlush,
+            GetDeviceCaps, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER,
+            BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY,
+            CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, FF_SWISS,
+            FW_MEDIUM, FW_SEMIBOLD, LOGPIXELSX, OUT_DEFAULT_PRECIS, RGB, TRANSPARENT,
         },
         winuser::{
-            BeginPaint, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
-            DispatchMessageW, DrawTextW, EndPaint, FindWindowW, GetAncestor, GetAsyncKeyState,
-            GetClassNameW, GetClientRect, GetCursorPos, GetDC, GetForegroundWindow,
-            GetGUIThreadInfo, GetMessageW, GetMonitorInfoW, GetSystemMetrics, GetWindowRect,
-            InvalidateRect, IsWindowVisible, KillTimer, LoadCursorW, MonitorFromPoint,
-            PostMessageW, PtInRect, RegisterClassW, ReleaseDC, SetTimer, SetWindowPos,
-            SetWindowRgn, ShowWindow, TranslateMessage, UpdateWindow, WindowFromPoint, CS_HREDRAW,
-            CS_VREDRAW, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, GA_ROOT,
+            ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
+            DrawTextW, FindWindowW, GetAncestor, GetAsyncKeyState, GetClassNameW, GetCursorPos,
+            GetDC, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetMonitorInfoW,
+            GetSystemMetrics, GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW,
+            MonitorFromPoint, PostMessageW, PtInRect, RegisterClassW, ReleaseDC, SetTimer,
+            SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, WindowFromPoint,
+            CS_HREDRAW, CS_VREDRAW, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, GA_ROOT,
             GUITHREADINFO, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE, GUI_SYSTEMMENUMODE,
             HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MONITORINFO, MONITOR_DEFAULTTONEAREST, MSG,
-            PAINTSTRUCT, SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE,
+            SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
             VK_LBUTTON, VK_RBUTTON, WM_COPYDATA, WM_DESTROY, WM_DROPFILES, WM_ERASEBKGND,
-            WM_MOUSEACTIVATE, WM_PAINT, WM_TIMER, WM_USER, WNDCLASSW, WS_EX_ACCEPTFILES,
+            WM_MOUSEACTIVATE, WM_TIMER, WM_USER, WNDCLASSW, WS_EX_ACCEPTFILES, WS_EX_LAYERED,
             WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
         },
     },
@@ -42,7 +42,8 @@ use winapi::{
 
 const PILL_BASE_WIDTH: i32 = 316;
 const PILL_BASE_HEIGHT: i32 = 58;
-const PILL_BASE_CORNER_RADIUS: i32 = 14;
+const PILL_BASE_CORNER_RADIUS: f32 = 14.0;
+const SHADOW_BASE_PAD: i32 = 14;
 const PILL_BASE_MARGIN: i32 = 24;
 const TIMER_ID: usize = 1;
 const TIMER_INTERVAL_MS: UINT = 100;
@@ -65,6 +66,7 @@ struct DragWatchState {
     release_ticks: u8,
     pill_width: i32,
     pill_height: i32,
+    shadow_pad: i32,
     dpi_scale: f32,
     font: HFONT,
     brand_font: HFONT,
@@ -83,6 +85,7 @@ impl DragWatchState {
             release_ticks: 0,
             pill_width: PILL_BASE_WIDTH,
             pill_height: PILL_BASE_HEIGHT,
+            shadow_pad: SHADOW_BASE_PAD,
             dpi_scale: 1.0,
             font: null_mut(),
             brand_font: null_mut(),
@@ -176,7 +179,9 @@ fn run_window_thread() {
         let scale = current_dpi_scale();
         let pill_w = (PILL_BASE_WIDTH as f32 * scale).round() as i32;
         let pill_h = (PILL_BASE_HEIGHT as f32 * scale).round() as i32;
-        let corner_ellipse = ((PILL_BASE_CORNER_RADIUS * 2) as f32 * scale).round() as i32;
+        let pad = (SHADOW_BASE_PAD as f32 * scale).round() as i32;
+        let win_w = pill_w + pad * 2;
+        let win_h = pill_h + pad * 2;
         let font_height = -(13.5 * scale).round() as i32;
         let brand_font_height = -(11.5 * scale).round() as i32;
 
@@ -197,14 +202,18 @@ fn run_window_thread() {
         RegisterClassW(&wc);
 
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_ACCEPTFILES,
+            WS_EX_LAYERED
+                | WS_EX_TOPMOST
+                | WS_EX_TOOLWINDOW
+                | WS_EX_NOACTIVATE
+                | WS_EX_ACCEPTFILES,
             class_name.as_ptr(),
             class_name.as_ptr(),
             WS_POPUP,
             0,
             0,
-            pill_w,
-            pill_h,
+            win_w,
+            win_h,
             null_mut(),
             null_mut(),
             hinstance,
@@ -223,18 +232,6 @@ fn run_window_thread() {
         ChangeWindowMessageFilterEx(hwnd, WM_DROPFILES, MSGFLT_ALLOW, null_mut());
         ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, null_mut());
         ChangeWindowMessageFilterEx(hwnd, WM_COPYGLOBALDATA, MSGFLT_ALLOW, null_mut());
-
-        let rgn = CreateRoundRectRgn(
-            0,
-            0,
-            pill_w + 1,
-            pill_h + 1,
-            corner_ellipse,
-            corner_ellipse,
-        );
-        if !rgn.is_null() {
-            SetWindowRgn(hwnd, rgn, TRUE);
-        }
 
         let face = to_wide("Microsoft YaHei UI");
         let font = CreateFontW(
@@ -273,6 +270,7 @@ fn run_window_thread() {
             let mut st = s.borrow_mut();
             st.pill_width = pill_w;
             st.pill_height = pill_h;
+            st.shadow_pad = pad;
             st.dpi_scale = scale;
             st.font = font;
             st.brand_font = brand_font;
@@ -377,7 +375,14 @@ unsafe fn is_shell_drag_active(
     false
 }
 
-unsafe fn show_pill_near_bottom_right(hwnd: HWND, pt: POINT, pill_w: i32, pill_h: i32) {
+unsafe fn show_pill_near_bottom_right(
+    hwnd: HWND,
+    pt: POINT,
+    pill_w: i32,
+    pill_h: i32,
+    pad: i32,
+    scale: f32,
+) {
     let monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as DWORD;
@@ -391,21 +396,22 @@ unsafe fn show_pill_near_bottom_right(hwnd: HWND, pt: POINT, pill_w: i32, pill_h
             bottom: 720,
         }
     };
-    let margin = (PILL_BASE_MARGIN as f32 * current_dpi_scale()).round() as i32;
-    let x = work.right - pill_w - margin;
-    let y = work.bottom - pill_h - margin;
+    let margin = (PILL_BASE_MARGIN as f32 * scale).round() as i32;
+    let win_w = pill_w + pad * 2;
+    let win_h = pill_h + pad * 2;
+    let x = work.right - pill_w - margin - pad;
+    let y = work.bottom - pill_h - margin - pad;
+    render_layered_pill(hwnd, Some(POINT { x, y }));
     SetWindowPos(
         hwnd,
         HWND_TOPMOST,
         x,
         y,
-        pill_w,
-        pill_h,
+        win_w,
+        win_h,
         SWP_NOACTIVATE | SWP_SHOWWINDOW,
     );
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-    InvalidateRect(hwnd, null(), TRUE);
-    UpdateWindow(hwnd);
 }
 
 enum TimerAction {
@@ -414,6 +420,8 @@ enum TimerAction {
         pos: POINT,
         pill_w: i32,
         pill_h: i32,
+        pad: i32,
+        scale: f32,
     },
     Hide,
     Repaint,
@@ -428,7 +436,7 @@ unsafe fn on_timer(hwnd: HWND) {
     let mut cur_pos: POINT = zeroed();
     GetCursorPos(&mut cur_pos);
 
-    let (was_visible, was_down, press_pos, press_hwnd, press_root) = WATCH_STATE.with(|cell| {
+    let (was_visible, was_down, press_pos, press_hwnd, press_root, pad) = WATCH_STATE.with(|cell| {
         let st = cell.borrow();
         (
             st.visible,
@@ -436,14 +444,22 @@ unsafe fn on_timer(hwnd: HWND) {
             st.press_pos,
             st.press_hwnd,
             st.press_root,
+            st.shadow_pad,
         )
     });
 
     let mut now_hovered = false;
     if was_visible {
         let mut rect: RECT = zeroed();
-        now_hovered =
-            GetWindowRect(hwnd, &mut rect) != FALSE && PtInRect(&rect, cur_pos) != FALSE;
+        if GetWindowRect(hwnd, &mut rect) != FALSE {
+            let card_rect = RECT {
+                left: rect.left + pad,
+                top: rect.top + pad,
+                right: rect.right - pad,
+                bottom: rect.bottom - pad,
+            };
+            now_hovered = PtInRect(&card_rect, cur_pos) != FALSE;
+        }
     }
 
     let (new_press_hwnd, new_press_root) = if is_down && !was_down {
@@ -483,6 +499,8 @@ unsafe fn on_timer(hwnd: HWND) {
                     pos: cur_pos,
                     pill_w: st.pill_width,
                     pill_h: st.pill_height,
+                    pad: st.shadow_pad,
+                    scale: st.dpi_scale,
                 };
             }
         } else {
@@ -508,14 +526,16 @@ unsafe fn on_timer(hwnd: HWND) {
             pos,
             pill_w,
             pill_h,
+            pad,
+            scale,
         } => {
-            show_pill_near_bottom_right(hwnd, pos, pill_w, pill_h);
+            show_pill_near_bottom_right(hwnd, pos, pill_w, pill_h, pad, scale);
         }
         TimerAction::Hide => {
             ShowWindow(hwnd, SW_HIDE);
         }
         TimerAction::Repaint => {
-            InvalidateRect(hwnd, null(), TRUE);
+            render_layered_pill(hwnd, None);
         }
     }
 }
@@ -554,143 +574,346 @@ unsafe fn on_drop_files(hwnd: HWND, hdrop: HDROP) {
     }
 }
 
-unsafe fn on_paint(hwnd: HWND) {
-    let mut ps: PAINTSTRUCT = zeroed();
-    let hdc = BeginPaint(hwnd, &mut ps);
-    let mut rect: RECT = zeroed();
-    GetClientRect(hwnd, &mut rect);
+#[inline]
+fn sd_rounded_rect(px: f32, py: f32, hw: f32, hh: f32, r: f32) -> f32 {
+    let qx = px.abs() - (hw - r);
+    let qy = py.abs() - (hh - r);
+    let ox = qx.max(0.0);
+    let oy = qy.max(0.0);
+    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+}
 
-    let (font, brand_font, hovered, scale) = WATCH_STATE.with(|s| {
+#[inline]
+fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let pax = px - ax;
+    let pay = py - ay;
+    let bax = bx - ax;
+    let bay = by - ay;
+    let denom = bax * bax + bay * bay;
+    let h = if denom > 0.0 {
+        ((pax * bax + pay * bay) / denom).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let dx = pax - bax * h;
+    let dy = pay - bay * h;
+    (dx * dx + dy * dy).sqrt()
+}
+
+#[inline]
+fn aa_coverage(signed_dist: f32) -> f32 {
+    (0.5 - signed_dist).clamp(0.0, 1.0)
+}
+
+#[inline]
+fn blend_over(dst: &mut [f32; 4], src_rgb: [f32; 3], src_a: f32) {
+    let a = src_a.clamp(0.0, 1.0);
+    if a <= 0.0 {
+        return;
+    }
+    let inv = 1.0 - a;
+    dst[0] = src_rgb[0] * a + dst[0] * inv;
+    dst[1] = src_rgb[1] * a + dst[1] * inv;
+    dst[2] = src_rgb[2] * a + dst[2] * inv;
+    dst[3] = a + dst[3] * inv;
+}
+
+/// Renders the drop-sender card, soft shadow, crisp antialiased border, icon badge, and upload
+/// glyph into a top-down 32-bit premultiplied BGRA buffer (suitable for `UpdateLayeredWindow`).
+fn render_pill_pixels(
+    buf: &mut [u8],
+    win_w: i32,
+    win_h: i32,
+    pill_w: i32,
+    pill_h: i32,
+    pad: i32,
+    scale: f32,
+    hovered: bool,
+) {
+    let card_hw = pill_w as f32 * 0.5;
+    let card_hh = pill_h as f32 * 0.5;
+    let card_cx = pad as f32 + card_hw;
+    let card_cy = pad as f32 + card_hh;
+    let card_r = (PILL_BASE_CORNER_RADIUS * scale).min(card_hh);
+
+    let border_w = (if hovered { 1.75 } else { 1.25 }) * scale;
+    let bg_rgb = if hovered {
+        [238.0, 242.0, 255.0]
+    } else {
+        [255.0, 255.0, 255.0]
+    };
+    let border_rgb = if hovered {
+        [34.0, 62.0, 244.0]
+    } else {
+        [203.0, 213.0, 225.0]
+    };
+    let badge_rgb = if hovered {
+        [34.0, 62.0, 244.0]
+    } else {
+        [238.0, 242.0, 255.0]
+    };
+    let icon_rgb = if hovered {
+        [255.0, 255.0, 255.0]
+    } else {
+        [34.0, 62.0, 244.0]
+    };
+    let shadow_rgb = [15.0, 23.0, 42.0];
+
+    let badge_size = 36.0 * scale;
+    let badge_half = badge_size * 0.5;
+    let badge_cx = pad as f32 + 12.0 * scale + badge_half;
+    let badge_cy = card_cy;
+    let badge_r = 10.0 * scale;
+    let stroke_half = 0.9 * scale;
+
+    let shadow_dy = 3.0 * scale;
+    let shadow_blur = 5.5 * scale;
+    let contact_dy = 1.0 * scale;
+    let contact_blur = 2.0 * scale;
+
+    for y in 0..win_h {
+        let py = y as f32 + 0.5;
+        let row_off = (y * win_w * 4) as usize;
+        for x in 0..win_w {
+            let px = x as f32 + 0.5;
+            let mut pixel = [0.0f32; 4];
+
+            let d_card = sd_rounded_rect(px - card_cx, py - card_cy, card_hw, card_hh, card_r);
+            if d_card > -1.0 {
+                let d_amb =
+                    sd_rounded_rect(px - card_cx, py - (card_cy + shadow_dy), card_hw, card_hh, card_r)
+                        .max(0.0);
+                let t_amb = d_amb / shadow_blur;
+                let a_amb = 0.16 * (-t_amb * t_amb).exp();
+
+                let d_con =
+                    sd_rounded_rect(px - card_cx, py - (card_cy + contact_dy), card_hw, card_hh, card_r)
+                        .max(0.0);
+                let t_con = d_con / contact_blur;
+                let a_con = 0.08 * (-t_con * t_con).exp();
+
+                blend_over(&mut pixel, shadow_rgb, a_amb + a_con);
+            }
+
+            let card_cov = aa_coverage(d_card);
+            if card_cov > 0.0 {
+                blend_over(&mut pixel, border_rgb, card_cov);
+                let inner_cov = aa_coverage(d_card + border_w);
+                if inner_cov > 0.0 {
+                    blend_over(&mut pixel, bg_rgb, inner_cov);
+                }
+
+                // Left rounded icon badge and vector upload glyph
+                let bdx = px - badge_cx;
+                let bdy = py - badge_cy;
+                if bdx.abs() <= badge_half + 1.5 && bdy.abs() <= badge_half + 1.5 {
+                    let d_badge = sd_rounded_rect(bdx, bdy, badge_half, badge_half, badge_r);
+                    let badge_cov = aa_coverage(d_badge);
+                    if badge_cov > 0.0 {
+                        blend_over(&mut pixel, badge_rgb, badge_cov);
+                        let s = scale;
+                        let d_shaft = sd_segment(bdx, bdy, 0.0, 2.0 * s, 0.0, -6.0 * s);
+                        let d_lhead = sd_segment(bdx, bdy, -3.8 * s, -2.2 * s, 0.0, -6.0 * s);
+                        let d_rhead = sd_segment(bdx, bdy, 3.8 * s, -2.2 * s, 0.0, -6.0 * s);
+                        let d_lwall = sd_segment(bdx, bdy, -5.8 * s, 2.4 * s, -5.8 * s, 5.6 * s);
+                        let d_base = sd_segment(bdx, bdy, -5.8 * s, 5.6 * s, 5.8 * s, 5.6 * s);
+                        let d_rwall = sd_segment(bdx, bdy, 5.8 * s, 5.6 * s, 5.8 * s, 2.4 * s);
+                        let d_icon = d_shaft
+                            .min(d_lhead)
+                            .min(d_rhead)
+                            .min(d_lwall)
+                            .min(d_base)
+                            .min(d_rwall)
+                            - stroke_half;
+                        let icon_cov = aa_coverage(d_icon) * badge_cov;
+                        if icon_cov > 0.0 {
+                            blend_over(&mut pixel, icon_rgb, icon_cov);
+                        }
+                    }
+                }
+            }
+
+            let alpha = (pixel[3].clamp(0.0, 1.0) * 255.0).round() as u8;
+            let r = (pixel[0].clamp(0.0, 255.0).round() as u8).min(alpha);
+            let g = (pixel[1].clamp(0.0, 255.0).round() as u8).min(alpha);
+            let b = (pixel[2].clamp(0.0, 255.0).round() as u8).min(alpha);
+            let off = row_off + (x * 4) as usize;
+            buf[off] = b;
+            buf[off + 1] = g;
+            buf[off + 2] = r;
+            buf[off + 3] = alpha;
+        }
+    }
+}
+
+unsafe fn render_layered_pill(hwnd: HWND, dst_pos: Option<POINT>) {
+    let (pill_w, pill_h, pad, font, brand_font, hovered, scale) = WATCH_STATE.with(|s| {
         let st = s.borrow();
-        (st.font, st.brand_font, st.hovered, st.dpi_scale)
+        (
+            st.pill_width,
+            st.pill_height,
+            st.shadow_pad,
+            st.font,
+            st.brand_font,
+            st.hovered,
+            st.dpi_scale,
+        )
     });
+    let win_w = pill_w + pad * 2;
+    let win_h = pill_h + pad * 2;
+    if win_w <= 0 || win_h <= 0 {
+        return;
+    }
+
+    let screen_dc = GetDC(null_mut());
+    if screen_dc.is_null() {
+        return;
+    }
+    let mem_dc = CreateCompatibleDC(screen_dc);
+    if mem_dc.is_null() {
+        ReleaseDC(null_mut(), screen_dc);
+        return;
+    }
+
+    let mut bmi: BITMAPINFO = zeroed();
+    bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as DWORD;
+    bmi.bmiHeader.biWidth = win_w;
+    bmi.bmiHeader.biHeight = -win_h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    let mut bits: *mut c_void = null_mut();
+    let dib = CreateDIBSection(
+        mem_dc,
+        &bmi,
+        DIB_RGB_COLORS as UINT,
+        &mut bits,
+        null_mut(),
+        0,
+    );
+    if dib.is_null() || bits.is_null() {
+        if !dib.is_null() {
+            DeleteObject(dib as HGDIOBJ);
+        }
+        DeleteDC(mem_dc);
+        ReleaseDC(null_mut(), screen_dc);
+        return;
+    }
+
+    let old_bmp = SelectObject(mem_dc, dib as HGDIOBJ);
+    let byte_len = (win_w as usize) * (win_h as usize) * 4;
+    let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, byte_len);
+    render_pill_pixels(pixels, win_w, win_h, pill_w, pill_h, pad, scale, hovered);
+
     let beacon_blue = RGB(34, 62, 244);
-    let beacon_soft = RGB(238, 242, 255);
-    let idle_border = RGB(199, 210, 254);
     let primary_ink = RGB(17, 19, 24);
-    let white = RGB(255, 255, 255);
-
-    let border_width = ((if hovered { 2.0 } else { 1.5 }) * scale).round().max(1.0) as i32;
-    let border_color = if hovered { beacon_blue } else { idle_border };
-    let bg_color = if hovered { beacon_soft } else { white };
-    let corner_ellipse = ((PILL_BASE_CORNER_RADIUS * 2) as f32 * scale).round() as i32;
-
-    let bg_brush = CreateSolidBrush(bg_color);
-    let border_pen = CreatePen(PS_SOLID as i32, border_width, border_color);
-    let old_brush = SelectObject(hdc, bg_brush as HGDIOBJ);
-    let old_pen = SelectObject(hdc, border_pen as HGDIOBJ);
-    RoundRect(
-        hdc,
-        1,
-        1,
-        rect.right - 1,
-        rect.bottom - 1,
-        corner_ellipse,
-        corner_ellipse,
-    );
-    SelectObject(hdc, old_brush);
-    SelectObject(hdc, old_pen);
-    DeleteObject(bg_brush as HGDIOBJ);
-    DeleteObject(border_pen as HGDIOBJ);
-
-    // Left rounded icon badge matching BeamDesk main page cards
-    let badge_size = (36.0 * scale).round() as i32;
-    let badge_left = (12.0 * scale).round() as i32;
-    let badge_top = ((rect.bottom - rect.top) - badge_size) / 2;
-    let badge_right = badge_left + badge_size;
-    let badge_bottom = badge_top + badge_size;
-    let badge_ellipse = (18.0 * scale).round() as i32;
-
-    let badge_brush = CreateSolidBrush(if hovered { beacon_blue } else { beacon_soft });
-    let null_pen = CreatePen(PS_NULL as i32, 0, 0);
-    let old_badge_brush = SelectObject(hdc, badge_brush as HGDIOBJ);
-    let old_badge_pen = SelectObject(hdc, null_pen as HGDIOBJ);
-    RoundRect(
-        hdc,
-        badge_left,
-        badge_top,
-        badge_right,
-        badge_bottom,
-        badge_ellipse,
-        badge_ellipse,
-    );
-    SelectObject(hdc, old_badge_brush);
-    SelectObject(hdc, old_badge_pen);
-    DeleteObject(badge_brush as HGDIOBJ);
-    DeleteObject(null_pen as HGDIOBJ);
-
-    // Crisp upload-from-tray glyph inside badge
-    let stroke = (1.8 * scale).round().max(1.0) as i32;
-    let icon_pen = CreatePen(PS_SOLID as i32, stroke, if hovered { white } else { beacon_blue });
-    let old_icon_pen = SelectObject(hdc, icon_pen as HGDIOBJ);
-    let cx = (badge_left + badge_right) / 2;
-    let cy = (badge_top + badge_bottom) / 2;
-    let s = |v: f32| (v * scale).round() as i32;
-    MoveToEx(hdc, cx, cy + s(2.0), null_mut());
-    LineTo(hdc, cx, cy - s(6.5));
-    MoveToEx(hdc, cx - s(4.0), cy - s(2.5), null_mut());
-    LineTo(hdc, cx, cy - s(6.5));
-    LineTo(hdc, cx + s(4.0), cy - s(2.5));
-    MoveToEx(hdc, cx - s(6.0), cy + s(2.5), null_mut());
-    LineTo(hdc, cx - s(6.0), cy + s(6.0));
-    LineTo(hdc, cx + s(6.0), cy + s(6.0));
-    LineTo(hdc, cx + s(6.0), cy + s(2.5));
-    SelectObject(hdc, old_icon_pen);
-    DeleteObject(icon_pen as HGDIOBJ);
-
-    SetBkMode(hdc, TRANSPARENT as i32);
+    let badge_right = pad + (48.0 * scale).round() as i32;
     let text_left = badge_right + (10.0 * scale).round() as i32;
-    let text_right = rect.right - (14.0 * scale).round() as i32;
+    let text_right = pad + pill_w - (14.0 * scale).round() as i32;
+    let brand_top = pad + (9.0 * scale).round() as i32;
+    let brand_bottom = pad + (26.0 * scale).round() as i32;
+    let label_top = brand_bottom;
+    let label_bottom = pad + pill_h - (8.0 * scale).round() as i32;
 
+    SetBkMode(mem_dc, TRANSPARENT as i32);
     let mut brand_rect = RECT {
         left: text_left,
-        top: (9.0 * scale).round() as i32,
+        top: brand_top,
         right: text_right,
-        bottom: (26.0 * scale).round() as i32,
+        bottom: brand_bottom,
     };
-    SetTextColor(hdc, beacon_blue);
+    SetTextColor(mem_dc, beacon_blue);
     let old_brand_font = if !brand_font.is_null() {
-        SelectObject(hdc, brand_font as HGDIOBJ)
+        SelectObject(mem_dc, brand_font as HGDIOBJ)
     } else {
         null_mut()
     };
     let brand_wide = to_wide("BeamDesk");
     DrawTextW(
-        hdc,
+        mem_dc,
         brand_wide.as_ptr(),
         -1,
         &mut brand_rect,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
     );
     if !old_brand_font.is_null() {
-        SelectObject(hdc, old_brand_font);
+        SelectObject(mem_dc, old_brand_font);
     }
 
     let mut label_rect = RECT {
         left: text_left,
-        top: (26.0 * scale).round() as i32,
+        top: label_top,
         right: text_right,
-        bottom: rect.bottom - (8.0 * scale).round() as i32,
+        bottom: label_bottom,
     };
-    SetTextColor(hdc, primary_ink);
+    SetTextColor(mem_dc, primary_ink);
     let old_font = if !font.is_null() {
-        SelectObject(hdc, font as HGDIOBJ)
+        SelectObject(mem_dc, font as HGDIOBJ)
     } else {
         null_mut()
     };
     let text = crate::lang::translate("Drop files here to send to controller".to_string());
     let wide = to_wide(&text);
     DrawTextW(
-        hdc,
+        mem_dc,
         wide.as_ptr(),
         -1,
         &mut label_rect,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
     if !old_font.is_null() {
-        SelectObject(hdc, old_font);
+        SelectObject(mem_dc, old_font);
     }
-    EndPaint(hwnd, &ps);
+
+    // GDI DrawTextW clears the alpha byte on touched pixels; restore opaque alpha inside
+    // the flat interior text region so UpdateLayeredWindow renders crisp ClearType text.
+    GdiFlush();
+    let inset = (4.0 * scale).ceil() as i32;
+    let x0 = (text_left - 2).clamp(pad + inset, pad + pill_w - inset);
+    let x1 = (text_right + 2).clamp(pad + inset, pad + pill_w - inset);
+    let y0 = (brand_top - 2).clamp(pad + inset, pad + pill_h - inset);
+    let y1 = (label_bottom + 2).clamp(pad + inset, pad + pill_h - inset);
+    for y in y0..y1 {
+        let row = (y * win_w * 4) as usize;
+        for x in x0..x1 {
+            pixels[row + (x * 4) as usize + 3] = 255;
+        }
+    }
+
+    let mut size = SIZE {
+        cx: win_w,
+        cy: win_h,
+    };
+    let mut src_pt = POINT { x: 0, y: 0 };
+    let mut blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA,
+    };
+    let mut dst = dst_pos.unwrap_or(POINT { x: 0, y: 0 });
+    let dst_ptr = if dst_pos.is_some() {
+        &mut dst as *mut POINT
+    } else {
+        null_mut()
+    };
+    UpdateLayeredWindow(
+        hwnd,
+        screen_dc,
+        dst_ptr,
+        &mut size,
+        mem_dc,
+        &mut src_pt,
+        0,
+        &mut blend,
+        ULW_ALPHA,
+    );
+
+    SelectObject(mem_dc, old_bmp);
+    DeleteObject(dib as HGDIOBJ);
+    DeleteDC(mem_dc);
+    ReleaseDC(null_mut(), screen_dc);
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -716,10 +939,6 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         WM_ERASEBKGND => 1,
-        WM_PAINT => {
-            on_paint(hwnd);
-            0
-        }
         WM_DESTROY => {
             let (font, brand_font) = WATCH_STATE.with(|cell| {
                 let mut st = cell.borrow_mut();
@@ -748,7 +967,10 @@ unsafe extern "system" fn wnd_proc(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_file_source_window_class, is_ole_drag_capture_class};
+    use super::{
+        is_file_source_window_class, is_ole_drag_capture_class, render_pill_pixels,
+        PILL_BASE_HEIGHT, PILL_BASE_WIDTH, SHADOW_BASE_PAD,
+    };
 
     #[test]
     fn recognizes_windows_ole_and_shell_drag_classes() {
@@ -761,5 +983,52 @@ mod tests {
         assert!(is_file_source_window_class("SysListView32"));
         assert!(is_file_source_window_class("Microsoft.UI.Content.DesktopChildSiteBridge"));
         assert!(!is_file_source_window_class("FLUTTER_RUNNER_WIN32_WINDOW"));
+    }
+
+    #[test]
+    fn layered_pill_pixels_are_antialiased_and_premultiplied() {
+        let win_w = PILL_BASE_WIDTH + SHADOW_BASE_PAD * 2;
+        let win_h = PILL_BASE_HEIGHT + SHADOW_BASE_PAD * 2;
+        let mut buf = vec![0u8; (win_w * win_h * 4) as usize];
+        render_pill_pixels(
+            &mut buf,
+            win_w,
+            win_h,
+            PILL_BASE_WIDTH,
+            PILL_BASE_HEIGHT,
+            SHADOW_BASE_PAD,
+            1.0,
+            false,
+        );
+
+        let px = |x: i32, y: i32| -> [u8; 4] {
+            let off = ((y * win_w + x) * 4) as usize;
+            [buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]
+        };
+
+        // Premultiplied alpha invariant holds for every pixel
+        for chunk in buf.chunks_exact(4) {
+            assert!(chunk[0] <= chunk[3] && chunk[1] <= chunk[3] && chunk[2] <= chunk[3]);
+        }
+
+        // Far corner outside shadow is transparent; card interior is opaque white
+        assert_eq!(px(0, 0)[3], 0);
+        assert_eq!(px(win_w / 2, win_h / 2), [255, 255, 255, 255]);
+
+        // Soft drop shadow exists right below card bottom edge
+        let shadow_px = px(win_w / 2, SHADOW_BASE_PAD + PILL_BASE_HEIGHT + 3);
+        assert!(shadow_px[3] > 0 && shadow_px[3] < 120);
+
+        // Rounded corner has smooth partial-alpha antialiasing pixels
+        let mut partial_corner_pixels = 0;
+        for y in SHADOW_BASE_PAD..(SHADOW_BASE_PAD + 14) {
+            for x in SHADOW_BASE_PAD..(SHADOW_BASE_PAD + 14) {
+                let a = px(x, y)[3];
+                if a > 20 && a < 245 {
+                    partial_corner_pixels += 1;
+                }
+            }
+        }
+        assert!(partial_corner_pixels > 0);
     }
 }

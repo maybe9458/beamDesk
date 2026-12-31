@@ -444,6 +444,7 @@ class _FileManagerViewState extends State<FileManagerView> {
   final _sizeColWidth = 0.0.obs;
   final _fileListScrollController = ScrollController();
   final _globalHeaderKey = GlobalKey();
+  final _platform = ''.obs;
 
   /// [_lastClickTime], [_lastClickEntry] help to handle double click
   var _lastClickTime =
@@ -464,6 +465,66 @@ class _FileManagerViewState extends State<FileManagerView> {
     // register location listener
     _locationNode.addListener(onLocationFocusChanged);
     controller.directory.listen((e) => breadCrumbScrollToEnd());
+    _loadPlatform();
+  }
+
+  @override
+  void didUpdateWidget(covariant FileManagerView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget._ffi.sessionId != widget._ffi.sessionId ||
+        oldWidget.controller.isLocal != widget.controller.isLocal) {
+      _platform.value = '';
+      _loadPlatform();
+    }
+  }
+
+  void _loadPlatform() {
+    if (isLocal) {
+      if (isMacOS) {
+        _platform.value = kPeerPlatformMacOS;
+      } else if (isWindows) {
+        _platform.value = kPeerPlatformWindows;
+      } else if (isLinux) {
+        _platform.value = kPeerPlatformLinux;
+      } else if (isAndroid) {
+        _platform.value = kPeerPlatformAndroid;
+      }
+    } else if (_ffi.ffiModel.pi.platform.isNotEmpty) {
+      _platform.value = _ffi.ffiModel.pi.platform;
+    }
+    final sid = _ffi.sessionId;
+    final remote = !isLocal;
+    bind.sessionGetPlatform(sessionId: sid, isRemote: remote).then((p) {
+      if (mounted &&
+          _ffi.sessionId == sid &&
+          isLocal != remote &&
+          p.isNotEmpty &&
+          _platform.value != p) {
+        _platform.value = p;
+      }
+    }).catchError((_) {});
+  }
+
+  Color? _entryIconColor(
+    BuildContext context, {
+    required bool isFile,
+    bool isSelected = false,
+  }) {
+    if (isSelected) {
+      return Colors.white;
+    }
+    switch (_platform.value) {
+      case kPeerPlatformMacOS:
+        return isFile ? const Color(0xFF60A5FA) : const Color(0xFF3B82F6);
+      case kPeerPlatformWindows:
+        return isFile ? const Color(0xFFE5A93C) : const Color(0xFFF4B400);
+      case kPeerPlatformLinux:
+        return isFile ? const Color(0xFFF28B66) : const Color(0xFFE95420);
+      case kPeerPlatformAndroid:
+        return isFile ? const Color(0xFF4ADE80) : const Color(0xFF22C55E);
+      default:
+        return Theme.of(context).tabBarTheme.labelColor;
+    }
   }
 
   @override
@@ -941,9 +1002,7 @@ class _FileManagerViewState extends State<FileManagerView> {
                               ? EdgeInsets.only(left: 10)
                               : EdgeInsets.only(right: 10)),
                       backgroundColor: MaterialStateProperty.all(
-                        selectedItems.items.isEmpty
-                            ? MyTheme.accent80
-                            : MyTheme.accent,
+                        MyTheme.accent,
                       ),
                     ),
                     onPressed: SelectedItems.valid(selectedItems.items)
@@ -958,13 +1017,8 @@ class _FileManagerViewState extends State<FileManagerView> {
                         ? Text(
                             translate('Send'),
                             textAlign: TextAlign.right,
-                            style: TextStyle(
-                              color: selectedItems.items.isEmpty
-                                  ? Theme.of(context).brightness ==
-                                          Brightness.light
-                                      ? MyTheme.grayBg
-                                      : MyTheme.darkGray
-                                  : Colors.white,
+                            style: const TextStyle(
+                              color: Colors.white,
                             ),
                           )
                         : isWeb
@@ -973,35 +1027,19 @@ class _FileManagerViewState extends State<FileManagerView> {
                                 quarterTurns: 2,
                                 child: SvgPicture.asset(
                                   "assets/arrow.svg",
-                                  colorFilter: svgColor(
-                                      selectedItems.items.isEmpty
-                                          ? Theme.of(context).brightness ==
-                                                  Brightness.light
-                                              ? MyTheme.grayBg
-                                              : MyTheme.darkGray
-                                          : Colors.white),
+                                  colorFilter: svgColor(Colors.white),
                                   alignment: Alignment.bottomRight,
                                 ),
                               ),
                     label: isLocal
                         ? SvgPicture.asset(
                             "assets/arrow.svg",
-                            colorFilter: svgColor(selectedItems.items.isEmpty
-                                ? Theme.of(context).brightness ==
-                                        Brightness.light
-                                    ? MyTheme.grayBg
-                                    : MyTheme.darkGray
-                                : Colors.white),
+                            colorFilter: svgColor(Colors.white),
                           )
                         : Text(
                             translate(isWeb ? 'Download' : 'Receive'),
-                            style: TextStyle(
-                              color: selectedItems.items.isEmpty
-                                  ? Theme.of(context).brightness ==
-                                          Brightness.light
-                                      ? MyTheme.grayBg
-                                      : MyTheme.darkGray
-                                  : Colors.white,
+                            style: const TextStyle(
+                              color: Colors.white,
                             ),
                           ),
                   )),
@@ -1238,9 +1276,13 @@ class _FileManagerViewState extends State<FileManagerView> {
                                                     ? "assets/file.svg"
                                                     : "assets/folder.svg",
                                                 colorFilter: svgColor(
-                                                    Theme.of(context)
-                                                        .tabBarTheme
-                                                        .labelColor),
+                                                    _entryIconColor(
+                                                  context,
+                                                  isFile: entry.isFile,
+                                                  isSelected: selectedItems
+                                                      .items
+                                                      .contains(entry),
+                                                )),
                                               ),
                                         Expanded(
                                             child: Text(entry.name.nonBreaking,
@@ -1792,7 +1834,10 @@ class _FileManagerViewState extends State<FileManagerView> {
           _locationStatus.value == LocationStatus.pathLocation
               ? "assets/folder.svg"
               : "assets/search.svg",
-          colorFilter: svgColor(Theme.of(context).tabBarTheme.labelColor),
+          colorFilter: svgColor(
+              _locationStatus.value == LocationStatus.pathLocation
+                  ? _entryIconColor(context, isFile: false)
+                  : Theme.of(context).tabBarTheme.labelColor),
         ),
         Expanded(
           child: TextField(

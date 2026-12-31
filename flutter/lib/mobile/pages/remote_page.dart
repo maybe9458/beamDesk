@@ -25,6 +25,7 @@ import '../../models/shortcut_model.dart';
 import '../../utils/image.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
+import '../widgets/landscape_virtual_keyboard.dart';
 
 final initText = '1' * 1024;
 
@@ -103,6 +104,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final FocusNode _mobileFocusNode = FocusNode();
   final FocusNode _physicalFocusNode = FocusNode();
   var _showEdit = false; // use soft keyboard
+  var _showLandscapeKeyboard = false;
 
   Worker? _waylandKeyboardGateWorker;
   bool _waylandKeyboardGateInitialized = false;
@@ -405,7 +407,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 content == '【】')) {
           // can not only input content[0], because when input ], [ are also auo insert, which cause ] never be input
           bind.sessionInputString(sessionId: sessionId, value: content);
-          _openKeyboardUnlocked();
+          _openSystemKeyboard();
           return;
         }
         bind.sessionInputString(sessionId: sessionId, value: content);
@@ -462,12 +464,31 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void _openKeyboardUnlocked() {
+    final isLandscape = !isWebDesktop &&
+        MediaQuery.of(context).orientation == Orientation.landscape;
+    if (isLandscape) {
+      inputModel.keyboardInputAllowed = true;
+      gFFI.invokeMethod("enable_soft_keyboard", false);
+      _mobileFocusNode.unfocus();
+      setState(() {
+        _showEdit = false;
+        _showLandscapeKeyboard = true;
+      });
+      return;
+    }
+    _openSystemKeyboard();
+  }
+
+  void _openSystemKeyboard() {
     inputModel.keyboardInputAllowed = true;
     gFFI.invokeMethod("enable_soft_keyboard", true);
     // destroy first, so that our _value trick can work
     _value = initText;
     _textController.text = _value;
-    setState(() => _showEdit = false);
+    setState(() {
+      _showEdit = false;
+      _showLandscapeKeyboard = false;
+    });
     _timer?.cancel();
     _timer = Timer(kMobileDelaySoftKeyboard, () {
       // show now, and sleep a while to requestFocus to
@@ -479,6 +500,25 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             overlays: SystemUiOverlay.values);
         _mobileFocusNode.requestFocus();
       });
+    });
+  }
+
+  void _closeSystemKeyboard() {
+    setState(() {
+      _showEdit = false;
+      gFFI.invokeMethod("enable_soft_keyboard", false);
+      _mobileFocusNode.unfocus();
+      _physicalFocusNode.requestFocus();
+    });
+  }
+
+  void _switchSystemImeToLandscapeKeyboard() {
+    gFFI.invokeMethod("enable_soft_keyboard", false);
+    _mobileFocusNode.unfocus();
+    _physicalFocusNode.requestFocus();
+    setState(() {
+      _showEdit = false;
+      _showLandscapeKeyboard = true;
     });
   }
 
@@ -494,10 +534,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         MediaQuery.of(context).orientation == Orientation.landscape;
     final keyboardIsVisible =
         keyboardVisibilityController.isVisible && _showEdit;
-    final showActionButton = !_showBar || keyboardIsVisible || _showGestureHelp;
+    final showLandscapeKb =
+        isLandscape && _showLandscapeKeyboard && !keyboardIsVisible;
+    final showActionButton = !showLandscapeKb &&
+        (!_showBar || (keyboardIsVisible && !isLandscape) || _showGestureHelp);
 
     return WillPopScope(
       onWillPop: () async {
+        if (_showLandscapeKeyboard) {
+          setState(() => _showLandscapeKeyboard = false);
+          return false;
+        }
         clientClose(sessionId, gFFI);
         return false;
       },
@@ -570,6 +617,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                       gFFI.dialogManager
                                           .resetMobileActionsOverlay(ffi: gFFI);
                                       _currentOrientation = orientation;
+                                      if (mounted &&
+                                          orientation !=
+                                              Orientation.landscape &&
+                                          _showLandscapeKeyboard) {
+                                        setState(() =>
+                                            _showLandscapeKeyboard = false);
+                                      }
                                       gFFI.canvasModel.updateViewStyle();
                                     });
                                   }
@@ -592,6 +646,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               if (isLandscape &&
                   !_showGestureHelp &&
                   !keyboardIsVisible &&
+                  !showLandscapeKb &&
                   _showBar)
                 Positioned(
                   left: 0,
@@ -604,6 +659,22 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           child: getLeftSideBar(),
                         )
                       : const SizedBox.shrink()),
+                ),
+              if (showLandscapeKb)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: SafeArea(
+                    top: false,
+                    child: LandscapeVirtualKeyboard(
+                      inputModel: inputModel,
+                      peerPlatform: gFFI.ffiModel.pi.platform,
+                      onSwitchToSystemIme: _openSystemKeyboard,
+                      onClose: () =>
+                          setState(() => _showLandscapeKeyboard = false),
+                    ),
+                  ),
                 ),
             ],
           )),
@@ -791,9 +862,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               final chatKeyboardRequested =
                   gFFI.chatModel.softKeyboardRequested.value;
               return KeyHelpTools(
-                  keyboardIsVisible: keyboardVisibilityController.isVisible &&
-                      (_showEdit || chatKeyboardRequested),
-                  showGestureHelp: _showGestureHelp);
+                keyboardIsVisible: keyboardVisibilityController.isVisible &&
+                    (_showEdit || chatKeyboardRequested),
+                showGestureHelp: _showGestureHelp,
+                onSwitchToVirtualKeyboard: _showEdit
+                    ? _switchSystemImeToLandscapeKeyboard
+                    : null,
+                onCloseKeyboard: _showEdit ? _closeSystemKeyboard : null,
+              );
             }),
             SizedBox(
               width: 0,
@@ -1053,12 +1129,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 class KeyHelpTools extends StatefulWidget {
   final bool keyboardIsVisible;
   final bool showGestureHelp;
+  final VoidCallback? onSwitchToVirtualKeyboard;
+  final VoidCallback? onCloseKeyboard;
 
   /// need to show by external request, etc [keyboardIsVisible] or [changeTouchMode]
   bool get requestShow => keyboardIsVisible || showGestureHelp;
 
-  KeyHelpTools(
-      {required this.keyboardIsVisible, required this.showGestureHelp});
+  KeyHelpTools({
+    required this.keyboardIsVisible,
+    required this.showGestureHelp,
+    this.onSwitchToVirtualKeyboard,
+    this.onCloseKeyboard,
+  });
 
   @override
   State<KeyHelpTools> createState() => _KeyHelpToolsState();
@@ -1074,11 +1156,13 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
   InputModel get inputModel => gFFI.inputModel;
 
   Widget wrap(String text, void Function() onPressed,
-      {bool? active, IconData? icon}) {
+      {bool? active, IconData? icon, bool localize = true, bool compact = false}) {
     return TextButton(
         style: TextButton.styleFrom(
           minimumSize: Size(0, 0),
-          padding: EdgeInsets.symmetric(vertical: 10, horizontal: 9.75),
+          padding: compact
+              ? const EdgeInsets.symmetric(vertical: 4, horizontal: 8)
+              : const EdgeInsets.symmetric(vertical: 10, horizontal: 9.75),
           //adds padding inside the button
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           //limits the touch area to the button area
@@ -1089,7 +1173,7 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
         ),
         child: icon != null
             ? Icon(icon, size: 14, color: Colors.white)
-            : Text(translate(text),
+            : Text(localize ? translate(text) : text,
                 style: TextStyle(color: Colors.white, fontSize: 11)),
         onPressed: onPressed);
   }
@@ -1127,6 +1211,114 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
     final isMac = pi.platform == kPeerPlatformMacOS;
     final isWin = pi.platform == kPeerPlatformWindows;
     final isLinux = pi.platform == kPeerPlatformLinux;
+    final isLandscape =
+        !isWebDesktop && MediaQuery.of(context).orientation == Orientation.landscape;
+    if (isLandscape && widget.keyboardIsVisible) {
+      Future.delayed(const Duration(milliseconds: 500), () {
+        _updateRect();
+      });
+      return Align(
+        alignment: Alignment.bottomCenter,
+        child: Container(
+          key: _key,
+          height: 34,
+          color: const Color(0xCC0F131C),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+          child: Row(
+            children: [
+              if (widget.onSwitchToVirtualKeyboard != null) ...[
+                TextButton(
+                  style: TextButton.styleFrom(
+                    minimumSize: Size.zero,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    backgroundColor: MyTheme.accent,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(5)),
+                  ),
+                  onPressed: widget.onSwitchToVirtualKeyboard,
+                  child: const Text('PC',
+                      style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600)),
+                ),
+                const SizedBox(width: 4),
+              ],
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      wrap('Esc', () => inputModel.inputKey('VK_ESCAPE'),
+                          localize: false, compact: true),
+                      wrap('Tab', () => inputModel.inputKey('VK_TAB'),
+                          localize: false, compact: true),
+                      wrap('Ctrl',
+                          () => setState(() => inputModel.ctrl = !inputModel.ctrl),
+                          active: inputModel.ctrl,
+                          localize: false,
+                          compact: true),
+                      wrap('Alt',
+                          () => setState(() => inputModel.alt = !inputModel.alt),
+                          active: inputModel.alt,
+                          localize: false,
+                          compact: true),
+                      wrap(
+                          'Shift',
+                          () => setState(
+                              () => inputModel.shift = !inputModel.shift),
+                          active: inputModel.shift,
+                          localize: false,
+                          compact: true),
+                      wrap(
+                          isMac ? 'Cmd' : 'Win',
+                          () => setState(
+                              () => inputModel.command = !inputModel.command),
+                          active: inputModel.command,
+                          localize: false,
+                          compact: true),
+                      wrap('Del', () => inputModel.inputKey('VK_DELETE'),
+                          localize: false, compact: true),
+                      wrap('Home', () => inputModel.inputKey('VK_HOME'),
+                          localize: false, compact: true),
+                      wrap('End', () => inputModel.inputKey('VK_END'),
+                          localize: false, compact: true),
+                      wrap('', () => inputModel.inputKey('VK_LEFT'),
+                          icon: Icons.keyboard_arrow_left, compact: true),
+                      wrap('', () => inputModel.inputKey('VK_UP'),
+                          icon: Icons.keyboard_arrow_up, compact: true),
+                      wrap('', () => inputModel.inputKey('VK_DOWN'),
+                          icon: Icons.keyboard_arrow_down, compact: true),
+                      wrap('', () => inputModel.inputKey('VK_RIGHT'),
+                          icon: Icons.keyboard_arrow_right, compact: true),
+                    ],
+                  ),
+                ),
+              ),
+              if (widget.onCloseKeyboard != null) ...[
+                const SizedBox(width: 4),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    minimumSize: Size.zero,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    backgroundColor: Colors.white12,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(5)),
+                  ),
+                  onPressed: widget.onCloseKeyboard,
+                  child: const Icon(Icons.keyboard_arrow_down_rounded,
+                      size: 16, color: Colors.white),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
     final modifiers = <Widget>[
       wrap('Ctrl ', () {
         setState(() => inputModel.ctrl = !inputModel.ctrl);
@@ -1191,7 +1383,7 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
       }),
       wrap('Home', () {
         inputModel.inputKey('VK_HOME');
-      }),
+      }, localize: false),
       wrap('End', () {
         inputModel.inputKey('VK_END');
       }),
