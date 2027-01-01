@@ -5,21 +5,26 @@ import 'package:flutter/material.dart';
 import '../../common.dart';
 import '../../consts.dart';
 import '../../models/input_model.dart';
+import 'pinyin_engine.dart';
 
 enum _KbLayer { alpha, numeric, symbols }
 
 class LandscapeVirtualKeyboard extends StatefulWidget {
   final InputModel inputModel;
   final String peerPlatform;
+  final ValueChanged<String> onCommitText;
   final VoidCallback onSwitchToSystemIme;
   final VoidCallback onClose;
+  final PinyinEngine? pinyinEngine;
 
   const LandscapeVirtualKeyboard({
     Key? key,
     required this.inputModel,
     required this.peerPlatform,
+    required this.onCommitText,
     required this.onSwitchToSystemIme,
     required this.onClose,
+    this.pinyinEngine,
   }) : super(key: key);
 
   @override
@@ -31,10 +36,14 @@ class _LandscapeVirtualKeyboardState extends State<LandscapeVirtualKeyboard> {
   static const _alphaRow1 = ['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'];
   static const _alphaRow2 = ['A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L'];
   static const _alphaRow3 = ['Z', 'X', 'C', 'V', 'B', 'N', 'M', ',', '.'];
+  static const _cnAlphaRow3 = ['Z', 'X', 'C', 'V', 'B', 'N', 'M', '，', '。'];
 
   static const _numRow1 = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
   static const _numRow2 = ['-', '/', ':', ';', '(', ')', '\$', '&', '@'];
   static const _numRow3 = ['.', ',', '?', '!', '\'', '"', '_', '\\', '='];
+
+  static const _cnNumRow2 = ['，', '。', '？', '！', '、', '：', '；', '（', '）'];
+  static const _cnNumRow3 = ['“', '”', '《', '》', '【', '】', '—', '…', '·'];
 
   static const _symRow1 = ['[', ']', '{', '}', '#', '%', '^', '*', '+', '='];
   static const _symRow2 = ['_', '\\', '|', '~', '<', '>', '`', '@', '&'];
@@ -53,14 +62,30 @@ class _LandscapeVirtualKeyboardState extends State<LandscapeVirtualKeyboard> {
   };
 
   _KbLayer _layer = _KbLayer.alpha;
+  bool _chineseMode = false;
   bool _fnMode = false;
   bool _showOpacitySlider = false;
   double _opacity = 0.72;
+  String _composing = '';
+  PinyinEngine? _pinyin;
   Timer? _repeatDelayTimer;
   Timer? _repeatTickTimer;
 
   InputModel get _input => widget.inputModel;
   bool get _isMacPeer => widget.peerPlatform == kPeerPlatformMacOS;
+
+  @override
+  void initState() {
+    super.initState();
+    _pinyin = widget.pinyinEngine ?? PinyinEngine.instance;
+    if (_pinyin == null) {
+      PinyinEngine.load().then((engine) {
+        if (mounted) {
+          setState(() => _pinyin = engine);
+        }
+      }).catchError((_) {});
+    }
+  }
 
   @override
   void dispose() {
@@ -107,12 +132,77 @@ class _LandscapeVirtualKeyboardState extends State<LandscapeVirtualKeyboard> {
     }
   }
 
+  List<PinyinCandidate> get _candidates {
+    if (!_chineseMode || _composing.isEmpty || _pinyin == null) {
+      return const [];
+    }
+    return _pinyin!.query(_composing);
+  }
+
+  void _commitCandidate(PinyinCandidate cand) {
+    widget.onCommitText(cand.text);
+    final consumed = cand.consumed.clamp(0, _composing.length);
+    setState(() {
+      _composing = _composing.substring(consumed);
+    });
+  }
+
+  void _commitTopOrRaw() {
+    if (_composing.isEmpty) return;
+    final cands = _candidates;
+    if (cands.isNotEmpty) {
+      _commitCandidate(cands.first);
+    } else {
+      widget.onCommitText(_composing);
+      setState(() => _composing = '');
+    }
+  }
+
+  void _toggleChineseMode() {
+    if (_composing.isNotEmpty) {
+      _commitTopOrRaw();
+    }
+    setState(() {
+      _chineseMode = !_chineseMode;
+      _fnMode = false;
+      if (_chineseMode) {
+        _input.shift = false;
+      }
+    });
+    if (_chineseMode && _pinyin == null) {
+      PinyinEngine.load().then((engine) {
+        if (mounted) setState(() => _pinyin = engine);
+      }).catchError((_) {});
+    }
+  }
+
   void _sendAlphaKey(String key) {
-    if (key == ',') {
+    final hasShortcutMod = _input.ctrl || _input.alt || _input.command;
+    if (_chineseMode && !hasShortcutMod) {
+      if (key == '，' || key == '。') {
+        if (_composing.isNotEmpty) {
+          _commitTopOrRaw();
+        }
+        widget.onCommitText(key);
+        return;
+      }
+      if (key.length == 1) {
+        final low = key.toLowerCase();
+        final code = low.codeUnitAt(0);
+        if (code >= 97 && code <= 122) {
+          if (_composing.length < 24) {
+            setState(() => _composing += low);
+          }
+          return;
+        }
+      }
+    }
+
+    if (key == ',' || key == '，') {
       _sendVk('VK_COMMA');
       return;
     }
-    if (key == '.') {
+    if (key == '.' || key == '。') {
       _input.inputKey('.');
       _clearOneShotModifiers();
       return;
@@ -121,8 +211,16 @@ class _LandscapeVirtualKeyboardState extends State<LandscapeVirtualKeyboard> {
   }
 
   void _sendDigitOrSymbol(String ch) {
+    if (_composing.isNotEmpty) {
+      _commitTopOrRaw();
+    }
     if (ch.length == 1 && ch.codeUnitAt(0) >= 48 && ch.codeUnitAt(0) <= 57) {
       _sendVk('VK_$ch');
+      return;
+    }
+    // Non-ASCII Chinese punctuation goes through UTF-8 string commit.
+    if (ch.codeUnitAt(0) > 127) {
+      widget.onCommitText(ch);
       return;
     }
     final vk = _symbolVkMap[ch];
@@ -132,6 +230,33 @@ class _LandscapeVirtualKeyboardState extends State<LandscapeVirtualKeyboard> {
     }
     _input.inputKey(ch);
     _clearOneShotModifiers();
+  }
+
+  void _handleBackspace() {
+    if (_composing.isNotEmpty) {
+      setState(() {
+        _composing = _composing.substring(0, _composing.length - 1);
+      });
+      return;
+    }
+    _sendVk('VK_BACK', clearModifiers: false);
+  }
+
+  void _handleSpace() {
+    if (_chineseMode && _composing.isNotEmpty) {
+      _commitTopOrRaw();
+      return;
+    }
+    _sendVk('VK_SPACE');
+  }
+
+  void _handleEnter() {
+    if (_chineseMode && _composing.isNotEmpty) {
+      widget.onCommitText(_composing);
+      setState(() => _composing = '');
+      return;
+    }
+    _sendVk('VK_ENTER');
   }
 
   void _sendCopyPaste(String vk) {
@@ -219,7 +344,88 @@ class _LandscapeVirtualKeyboardState extends State<LandscapeVirtualKeyboard> {
     return Expanded(flex: flex, child: interactive);
   }
 
-  Widget _buildTopBar() {
+  Widget _buildCandidateBar(List<PinyinCandidate> candidates) {
+    final formatted = _pinyin?.formatComposing(_composing) ?? _composing;
+    return SizedBox(
+      height: 26,
+      child: Row(
+        children: [
+          Container(
+            height: 24,
+            padding: const EdgeInsets.symmetric(horizontal: 7),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: MyTheme.accent.withOpacity(0.32),
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(color: const Color(0x7760A5FA), width: 0.8),
+            ),
+            child: Text(
+              formatted,
+              style: const TextStyle(
+                color: Color(0xFFBFDBFE),
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          const SizedBox(width: 5),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (var i = 0; i < candidates.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 4),
+                    Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(5),
+                        onTap: () => _commitCandidate(candidates[i]),
+                        child: Container(
+                          height: 24,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: i == 0
+                                ? MyTheme.accent.withOpacity(0.9)
+                                : _keyBg,
+                            borderRadius: BorderRadius.circular(5),
+                            border: Border.all(
+                              color: i == 0
+                                  ? const Color(0x8860A5FA)
+                                  : _keyBorder,
+                              width: 0.8,
+                            ),
+                          ),
+                          child: Text(
+                            '${i + 1}.${candidates[i].text}',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 5),
+          _buildKey(
+            icon: Icons.close_rounded,
+            width: 26,
+            height: 24,
+            onTap: () => setState(() => _composing = ''),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTopBar(List<PinyinCandidate> candidates) {
     if (_showOpacitySlider) {
       return SizedBox(
         height: 26,
@@ -265,6 +471,10 @@ class _LandscapeVirtualKeyboardState extends State<LandscapeVirtualKeyboard> {
           ],
         ),
       );
+    }
+
+    if (_chineseMode && _composing.isNotEmpty) {
+      return _buildCandidateBar(candidates);
     }
 
     final topButtons = <Widget>[
@@ -408,19 +618,37 @@ class _LandscapeVirtualKeyboardState extends State<LandscapeVirtualKeyboard> {
           ),
           const SizedBox(width: 4),
           _buildKey(
-            label: '中/拼',
-            width: 44,
+            label: _chineseMode ? '中' : '英',
+            width: 34,
             height: 24,
-            fontSize: 11,
-            accent: true,
-            onTap: widget.onSwitchToSystemIme,
+            fontSize: 11.5,
+            active: _chineseMode,
+            accent: _chineseMode,
+            onTap: _toggleChineseMode,
+          ),
+          const SizedBox(width: 4),
+          _buildKey(
+            icon: Icons.keyboard_alt_outlined,
+            width: 28,
+            height: 24,
+            onTap: () {
+              if (_composing.isNotEmpty) {
+                _commitTopOrRaw();
+              }
+              widget.onSwitchToSystemIme();
+            },
           ),
           const SizedBox(width: 4),
           _buildKey(
             icon: Icons.keyboard_hide_rounded,
             width: 28,
             height: 24,
-            onTap: widget.onClose,
+            onTap: () {
+              if (_composing.isNotEmpty) {
+                setState(() => _composing = '');
+              }
+              widget.onClose();
+            },
           ),
         ],
       ),
@@ -438,15 +666,20 @@ class _LandscapeVirtualKeyboardState extends State<LandscapeVirtualKeyboard> {
 
   @override
   Widget build(BuildContext context) {
+    final candidates = _candidates;
     final row1Keys = _layer == _KbLayer.alpha
         ? _alphaRow1
         : (_layer == _KbLayer.numeric ? _numRow1 : _symRow1);
     final row2Keys = _layer == _KbLayer.alpha
         ? _alphaRow2
-        : (_layer == _KbLayer.numeric ? _numRow2 : _symRow2);
+        : (_layer == _KbLayer.numeric
+            ? (_chineseMode ? _cnNumRow2 : _numRow2)
+            : _symRow2);
     final row3Keys = _layer == _KbLayer.alpha
-        ? _alphaRow3
-        : (_layer == _KbLayer.numeric ? _numRow3 : _symRow3);
+        ? (_chineseMode ? _cnAlphaRow3 : _alphaRow3)
+        : (_layer == _KbLayer.numeric
+            ? (_chineseMode ? _cnNumRow3 : _numRow3)
+            : _symRow3);
 
     void onCharTap(String k) {
       if (_layer == _KbLayer.alpha) {
@@ -456,10 +689,17 @@ class _LandscapeVirtualKeyboardState extends State<LandscapeVirtualKeyboard> {
       }
     }
 
-    String displayAlpha(String k) {
+    String displayKey(String k) {
       if (_layer != _KbLayer.alpha) return k;
+      if (_chineseMode) return k.toLowerCase();
       return _input.shift ? k.toUpperCase() : k.toLowerCase();
     }
+
+    final spaceLabel = !_chineseMode
+        ? 'Space'
+        : (_composing.isNotEmpty && candidates.isNotEmpty
+            ? '选「${candidates.first.text}」'
+            : '中文 · 空格');
 
     return Container(
       decoration: BoxDecoration(
@@ -472,33 +712,41 @@ class _LandscapeVirtualKeyboardState extends State<LandscapeVirtualKeyboard> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _buildTopBar(),
+          _buildTopBar(candidates),
           const SizedBox(height: 3),
           _buildKeyRow([
             for (final k in row1Keys)
-              _buildKey(label: displayAlpha(k), onTap: () => onCharTap(k)),
+              _buildKey(label: displayKey(k), onTap: () => onCharTap(k)),
             _buildKey(
               icon: Icons.backspace_outlined,
               flex: 15,
               repeatable: true,
-              onTap: () => _sendVk('VK_BACK', clearModifiers: false),
+              onTap: _handleBackspace,
             ),
           ]),
           const SizedBox(height: 3),
           _buildKeyRow([
             for (final k in row2Keys)
-              _buildKey(label: displayAlpha(k), onTap: () => onCharTap(k)),
+              _buildKey(label: displayKey(k), onTap: () => onCharTap(k)),
             _buildKey(
-              label: 'Enter',
+              label: _chineseMode && _composing.isNotEmpty ? '确认' : 'Enter',
               flex: 16,
               accent: true,
               fontSize: 11.5,
-              onTap: () => _sendVk('VK_ENTER'),
+              onTap: _handleEnter,
             ),
           ]),
           const SizedBox(height: 3),
           _buildKeyRow([
-            if (_layer == _KbLayer.alpha)
+            if (_layer == _KbLayer.alpha && _chineseMode)
+              _buildKey(
+                label: '中/英',
+                flex: 15,
+                fontSize: 11.5,
+                active: true,
+                onTap: _toggleChineseMode,
+              )
+            else if (_layer == _KbLayer.alpha)
               _buildKey(
                 label: 'Shift',
                 flex: 15,
@@ -518,7 +766,7 @@ class _LandscapeVirtualKeyboardState extends State<LandscapeVirtualKeyboard> {
                 }),
               ),
             for (final k in row3Keys)
-              _buildKey(label: displayAlpha(k), onTap: () => onCharTap(k)),
+              _buildKey(label: displayKey(k), onTap: () => onCharTap(k)),
             _buildKey(
               icon: Icons.keyboard_arrow_up_rounded,
               flex: 11,
@@ -551,10 +799,10 @@ class _LandscapeVirtualKeyboardState extends State<LandscapeVirtualKeyboard> {
               onTap: () => _sendCopyPaste('VK_V'),
             ),
             _buildKey(
-              label: 'Space',
+              label: spaceLabel,
               flex: 38,
               fontSize: 11.5,
-              onTap: () => _sendVk('VK_SPACE'),
+              onTap: _handleSpace,
             ),
             _buildKey(
               icon: Icons.keyboard_arrow_left_rounded,

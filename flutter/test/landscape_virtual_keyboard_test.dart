@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mobile/widgets/landscape_virtual_keyboard.dart';
+import 'package:flutter_hbb/mobile/widgets/pinyin_engine.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -30,6 +33,26 @@ class _RecordingInputModel extends Fake implements InputModel {
 }
 
 void main() {
+  late PinyinEngine engine;
+
+  setUpAll(() {
+    final raw = File('assets/pinyin_dict.txt').readAsStringSync();
+    engine = PinyinEngine.parse(raw);
+  });
+
+  test('PinyinEngine resolves phrases, jianpin, ü->v, and multi-syllable input',
+      () {
+    expect(engine.query('nihao').first.text, '你好');
+    expect(engine.query('yuancheng').first.text, '远程');
+    expect(engine.query('lvse').first.text, '绿色');
+    expect(engine.query('yc').any((c) => c.text == '远程'), isTrue);
+
+    final multi = engine.query('nihaoyuancheng');
+    expect(multi.first.text, '你好远程');
+    expect(multi.any((c) => c.text == '你好' && c.consumed == 5), isTrue);
+    expect(engine.formatComposing('nihaoyuancheng'), "ni'hao'yuan'cheng");
+  });
+
   testWidgets('landscape virtual keyboard fits compactly and sends combos',
       (tester) async {
     tester.view.physicalSize = const Size(800, 360);
@@ -47,6 +70,8 @@ void main() {
           child: LandscapeVirtualKeyboard(
             inputModel: input,
             peerPlatform: kPeerPlatformWindows,
+            pinyinEngine: engine,
+            onCommitText: (_) {},
             onSwitchToSystemIme: () => imeSwitched = true,
             onClose: () => closed = true,
           ),
@@ -68,13 +93,63 @@ void main() {
     expect(input.events.single.ctrl, isTrue);
     expect(input.ctrl, isFalse);
 
-    await tester.tap(find.text('中/拼'));
+    await tester.tap(find.byIcon(Icons.keyboard_alt_outlined));
     await tester.pump();
     expect(imeSwitched, isTrue);
 
     await tester.tap(find.byIcon(Icons.keyboard_hide_rounded));
     await tester.pump();
     expect(closed, isTrue);
+  });
+
+  testWidgets('landscape virtual keyboard supports built-in translucent Chinese Pinyin',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 360);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final input = _RecordingInputModel();
+    final committed = <String>[];
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Align(
+          alignment: Alignment.bottomCenter,
+          child: LandscapeVirtualKeyboard(
+            inputModel: input,
+            peerPlatform: kPeerPlatformMacOS,
+            pinyinEngine: engine,
+            onCommitText: committed.add,
+            onSwitchToSystemIme: () {},
+            onClose: () {},
+          ),
+        ),
+      ),
+    ));
+
+    // Toggle built-in Chinese Pinyin mode without opening system IME
+    await tester.tap(find.text('英'));
+    await tester.pump();
+    expect(find.text('中'), findsOneWidget);
+
+    for (final ch in ['n', 'i', 'h', 'a', 'o']) {
+      await tester.tap(find.text(ch));
+      await tester.pump();
+    }
+
+    // Height stays compact while candidate bar replaces top bar
+    final kbSize = tester.getSize(find.byType(LandscapeVirtualKeyboard));
+    expect(kbSize.height, lessThanOrEqualTo(180));
+    expect(find.text('1.你好'), findsOneWidget);
+
+    await tester.tap(find.text('1.你好'));
+    await tester.pump();
+    expect(committed, ['你好']);
+
+    // Chinese punctuation commits directly
+    await tester.tap(find.text('。'));
+    await tester.pump();
+    expect(committed, ['你好', '。']);
   });
 
   testWidgets('landscape virtual keyboard switches Fn and numeric layers',
@@ -92,6 +167,8 @@ void main() {
           child: LandscapeVirtualKeyboard(
             inputModel: input,
             peerPlatform: kPeerPlatformMacOS,
+            pinyinEngine: engine,
+            onCommitText: (_) {},
             onSwitchToSystemIme: () {},
             onClose: () {},
           ),

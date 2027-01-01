@@ -1826,6 +1826,7 @@ class _DisplayMenu extends StatefulWidget {
   final Function(bool) setFullscreen;
   final bool asMenuEntry;
   final bool asTitlebarPill;
+  final bool includePrivacyMode;
   final VoidCallback? onMenuClose;
   const _DisplayMenu({
     required this.id,
@@ -1834,6 +1835,7 @@ class _DisplayMenu extends StatefulWidget {
     required this.setFullscreen,
     this.asMenuEntry = false,
     this.asTitlebarPill = false,
+    this.includePrivacyMode = true,
     this.onMenuClose,
   });
 
@@ -1897,32 +1899,34 @@ class _DisplayMenuState extends State<_DisplayMenu> {
         toggles(),
       ];
       // privacy mode
-      final privacyModeState = PrivacyModeState.find(id);
-      if (ffi.connType == ConnType.defaultConn &&
-          (pi.features.privacyMode || privacyModeState.isNotEmpty) &&
-          (ffiModel.keyboard || privacyModeState.isNotEmpty)) {
-        final privacyModeList =
-            toolbarPrivacyMode(privacyModeState, context, id, ffi);
-        if (privacyModeList.length == 1) {
-          menuChildren.add(CkbMenuButton(
-              value: privacyModeList[0].value,
-              onChanged: privacyModeList[0].onChanged,
-              child: privacyModeList[0].child,
-              ffi: ffi));
-        } else if (privacyModeList.length > 1) {
-          menuChildren.addAll([
-            Divider(),
-            _SubmenuButton(
-                ffi: widget.ffi,
-                child: Text(translate('Privacy mode')),
-                menuChildren: privacyModeList
-                    .map((e) => CkbMenuButton(
-                        value: e.value,
-                        onChanged: e.onChanged,
-                        child: e.child,
-                        ffi: ffi))
-                    .toList()),
-          ]);
+      if (widget.includePrivacyMode) {
+        final privacyModeState = PrivacyModeState.find(id);
+        if (ffi.connType == ConnType.defaultConn &&
+            (pi.features.privacyMode || privacyModeState.isNotEmpty) &&
+            (ffiModel.keyboard || privacyModeState.isNotEmpty)) {
+          final privacyModeList =
+              toolbarPrivacyMode(privacyModeState, context, id, ffi);
+          if (privacyModeList.length == 1) {
+            menuChildren.add(CkbMenuButton(
+                value: privacyModeList[0].value,
+                onChanged: privacyModeList[0].onChanged,
+                child: privacyModeList[0].child,
+                ffi: ffi));
+          } else if (privacyModeList.length > 1) {
+            menuChildren.addAll([
+              Divider(),
+              _SubmenuButton(
+                  ffi: widget.ffi,
+                  child: Text(translate('Privacy mode')),
+                  menuChildren: privacyModeList
+                      .map((e) => CkbMenuButton(
+                          value: e.value,
+                          onChanged: e.onChanged,
+                          child: e.child,
+                          ffi: ffi))
+                      .toList()),
+            ]);
+          }
         }
       }
       return menuChildren;
@@ -2667,15 +2671,149 @@ class _ResolutionsMenuState extends State<_ResolutionsMenu> {
   }
 }
 
+class _ControlModeMenu extends StatelessWidget {
+  final String id;
+  final FFI ffi;
+  const _ControlModeMenu({
+    Key? key,
+    required this.id,
+    required this.ffi,
+  }) : super(key: key);
+
+  static Widget _viewMode(String id, FFI ffi, FfiModel ffiModel) {
+    final enabled =
+        versionCmp(ffiModel.pi.version, '1.2.0') >= 0 && ffiModel.keyboard;
+    return CkbMenuButton(
+        value: ffiModel.viewOnly,
+        onChanged: enabled
+            ? (value) async {
+                if (value == null) return;
+                await bind.sessionToggleOption(
+                    sessionId: ffi.sessionId, value: kOptionToggleViewOnly);
+                final viewOnly = await bind.sessionGetToggleOption(
+                    sessionId: ffi.sessionId, arg: kOptionToggleViewOnly);
+                ffiModel.setViewOnly(id, viewOnly ?? value);
+                final showMyCursor = await bind.sessionGetToggleOption(
+                    sessionId: ffi.sessionId, arg: kOptionToggleShowMyCursor);
+                ffiModel.setShowMyCursor(showMyCursor ?? value);
+              }
+            : null,
+        ffi: ffi,
+        child: Text(translate('View Mode')));
+  }
+
+  static Widget _showMyCursor(String id, FFI ffi, FfiModel ffiModel) {
+    return CkbMenuButton(
+            value: ffiModel.showMyCursor,
+            onChanged: (value) async {
+              if (value == null) return;
+              await bind.sessionToggleOption(
+                  sessionId: ffi.sessionId, value: kOptionToggleShowMyCursor);
+              final showMyCursor = await bind.sessionGetToggleOption(
+                      sessionId: ffi.sessionId,
+                      arg: kOptionToggleShowMyCursor) ??
+                  value;
+              ffiModel.setShowMyCursor(showMyCursor);
+
+              // Also set view only if showMyCursor is enabled and viewOnly is not enabled.
+              if (showMyCursor && !ffiModel.viewOnly) {
+                await bind.sessionToggleOption(
+                    sessionId: ffi.sessionId, value: kOptionToggleViewOnly);
+                final viewOnly = await bind.sessionGetToggleOption(
+                    sessionId: ffi.sessionId, arg: kOptionToggleViewOnly);
+                ffiModel.setViewOnly(id, viewOnly ?? value);
+              }
+            },
+            ffi: ffi,
+            child: Text(translate('Show my cursor')))
+        .paddingOnly(left: 26.0);
+  }
+
+  static List<Widget> buildChildren({
+    required String id,
+    required FFI ffi,
+    required FfiModel ffiModel,
+    required List<TToggleMenu> privacyModeList,
+  }) {
+    final children = <Widget>[];
+    if (ffiModel.keyboard) {
+      children.add(_viewMode(id, ffi, ffiModel));
+      if ([kPeerPlatformWindows, kPeerPlatformMacOS, kPeerPlatformLinux]
+          .contains(ffiModel.pi.platform)) {
+        children.add(_showMyCursor(id, ffi, ffiModel));
+      }
+    }
+    if (privacyModeList.isNotEmpty) {
+      if (children.isNotEmpty) {
+        children.add(const Divider());
+      }
+      if (privacyModeList.length == 1) {
+        children.add(CkbMenuButton(
+            value: privacyModeList[0].value,
+            onChanged: privacyModeList[0].onChanged,
+            child: privacyModeList[0].child,
+            ffi: ffi));
+      } else {
+        children.add(_SubmenuButton(
+            ffi: ffi,
+            child: Text(translate('Privacy mode')),
+            menuChildren: privacyModeList
+                .map((e) => CkbMenuButton(
+                    value: e.value,
+                    onChanged: e.onChanged,
+                    child: e.child,
+                    ffi: ffi))
+                .toList()));
+      }
+    }
+    return children;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ffiModel = Provider.of<FfiModel>(context);
+    final pi = ffiModel.pi;
+    final privacyModeState = PrivacyModeState.find(id);
+    return Obx(() {
+      final privacyActive = privacyModeState.isNotEmpty;
+      final hasPrivacy = (pi.features.privacyMode || privacyActive) &&
+          (ffiModel.keyboard || privacyActive);
+      final privacyModeList = hasPrivacy
+          ? toolbarPrivacyMode(privacyModeState, context, id, ffi)
+          : const <TToggleMenu>[];
+      if (!ffiModel.keyboard && privacyModeList.isEmpty) {
+        return const Offstage();
+      }
+      return _IconSubmenuButton(
+        tooltip: 'Control mode',
+        asMenuEntry: true,
+        entryIcon: Icons.visibility_outlined,
+        entryLabel: 'Control mode',
+        ffi: ffi,
+        color: _ToolbarTheme.blueColor,
+        hoverColor: _ToolbarTheme.hoverBlueColor,
+        menuChildrenGetter: (_) => buildChildren(
+          id: id,
+          ffi: ffi,
+          ffiModel: ffiModel,
+          privacyModeList: privacyModeList,
+        ),
+      );
+    });
+  }
+}
+
 class _KeyboardMenu extends StatelessWidget {
   final String id;
   final FFI ffi;
   final bool asMenuEntry;
+  final bool includeViewMode;
   _KeyboardMenu({
     Key? key,
     required this.id,
     required this.ffi,
     this.asMenuEntry = false,
+    this.includeViewMode = true,
   }) : super(key: key);
 
   PeerInfo get pi => ffi.ffiModel.pi;
@@ -2711,11 +2849,16 @@ class _KeyboardMenu extends StatelessWidget {
               keyboardMode(),
               localKeyboardType(),
               inputSource(),
-              Divider(),
-              viewMode(),
-              if ([kPeerPlatformWindows, kPeerPlatformMacOS, kPeerPlatformLinux]
-                  .contains(pi.platform))
-                showMyCursor(),
+              if (includeViewMode) ...[
+                Divider(),
+                viewMode(),
+                if ([
+                  kPeerPlatformWindows,
+                  kPeerPlatformMacOS,
+                  kPeerPlatformLinux
+                ].contains(pi.platform))
+                  showMyCursor(),
+              ],
               Divider(),
               ...toolbarToggles(),
               ...mouseSpeed(),
@@ -3944,8 +4087,8 @@ class RemoteControlCenter extends StatefulWidget {
 class _RemoteControlCenterState extends State<RemoteControlCenter> {
   bool _menuOpen = false;
   bool _btnHover = false;
-  bool _privacyMenuOpen = false;
-  bool _privacyHover = false;
+  bool _controlModeMenuOpen = false;
+  bool _controlModeHover = false;
   bool _high60Hover = false;
   bool _shotHover = false;
   bool _recordHover = false;
@@ -4027,9 +4170,13 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
     required IconData icon,
     double iconSize = 13,
     required String label,
+    IconData? trailingIcon,
     required bool active,
     required bool hover,
   }) {
+    final fg = active
+        ? Colors.white
+        : (hover ? beaconBlue : const Color(0xFF4B5563));
     return Container(
       height: 24,
       padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -4046,9 +4193,7 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
           Icon(
             icon,
             size: iconSize,
-            color: active
-                ? Colors.white
-                : (hover ? beaconBlue : const Color(0xFF4B5563)),
+            color: fg,
           ),
           const SizedBox(width: 4),
           Text(
@@ -4061,49 +4206,53 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
                   : (hover ? beaconBlue : const Color(0xFF1F2329)),
             ),
           ),
+          if (trailingIcon != null) ...[
+            const SizedBox(width: 2),
+            Icon(
+              trailingIcon,
+              size: 14,
+              color: fg,
+            ),
+          ],
         ],
       ),
     );
   }
 
-  Widget? _buildQuickPrivacyMode(BuildContext context, ThemeData pillTheme) {
+  Widget? _buildQuickControlMode(BuildContext context, ThemeData pillTheme) {
+    if (widget.ffi.connType != ConnType.defaultConn) {
+      return null;
+    }
     final ffiModel = Provider.of<FfiModel>(context);
     final pi = ffiModel.pi;
     final privacyModeState = PrivacyModeState.find(widget.id);
-    if (widget.ffi.connType != ConnType.defaultConn ||
-        (!pi.features.privacyMode && privacyModeState.isEmpty) ||
-        (!ffiModel.keyboard && privacyModeState.isEmpty)) {
+    final privacyActive = privacyModeState.isNotEmpty;
+    final hasPrivacy = (pi.features.privacyMode || privacyActive) &&
+        (ffiModel.keyboard || privacyActive);
+    final privacyModeList = hasPrivacy
+        ? toolbarPrivacyMode(privacyModeState, context, widget.id, widget.ffi)
+        : const <TToggleMenu>[];
+    if (!ffiModel.keyboard && privacyModeList.isEmpty) {
       return null;
     }
-    final privacyModeList =
-        toolbarPrivacyMode(privacyModeState, context, widget.id, widget.ffi);
-    if (privacyModeList.isEmpty) {
-      return null;
-    }
-    final isOn = privacyModeState.isNotEmpty;
-    if (privacyModeList.length == 1) {
-      final item = privacyModeList[0];
-      final enabled = item.onChanged != null;
-      final pill = InkWell(
-        borderRadius: BorderRadius.circular(6),
-        hoverColor: Colors.transparent,
-        splashColor: Colors.transparent,
-        highlightColor: Colors.transparent,
-        onHover: enabled
-            ? (v) {
-                if (mounted) setState(() => _privacyHover = v);
-              }
-            : null,
-        onTap: enabled ? () => item.onChanged?.call(!item.value) : null,
-        child: _buildTitlebarPill(
-          icon: Icons.visibility_off_rounded,
-          label: translate('Privacy mode'),
-          active: isOn,
-          hover: enabled && _privacyHover,
-        ),
-      );
-      return enabled ? pill : Opacity(opacity: 0.5, child: pill);
-    }
+    final viewOnly = ffiModel.viewOnly;
+    final activeMode = viewOnly || privacyActive;
+    final icon = viewOnly
+        ? Icons.visibility_outlined
+        : (privacyActive
+            ? Icons.visibility_off_rounded
+            : Icons.visibility_outlined);
+    final label = viewOnly
+        ? translate('View Mode')
+        : (privacyActive
+            ? translate('Privacy mode')
+            : translate('Control mode'));
+    final children = _ControlModeMenu.buildChildren(
+      id: widget.id,
+      ffi: widget.ffi,
+      ffiModel: ffiModel,
+      privacyModeList: privacyModeList,
+    );
     return Theme(
       data: pillTheme,
       child: MenuBar(
@@ -4118,29 +4267,23 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
             ),
             menuStyle: _ToolbarTheme.defaultMenuStyle(context),
             onOpen: () {
-              if (mounted) setState(() => _privacyMenuOpen = true);
+              if (mounted) setState(() => _controlModeMenuOpen = true);
             },
             onClose: () {
-              if (mounted) setState(() => _privacyMenuOpen = false);
+              if (mounted) setState(() => _controlModeMenuOpen = false);
             },
             onHover: (v) {
-              if (mounted) setState(() => _privacyHover = v);
+              if (mounted) setState(() => _controlModeHover = v);
             },
-            menuChildren: privacyModeList
-                .map((e) => _buildPointerTrackWidget(
-                    CkbMenuButton(
-                      value: e.value,
-                      onChanged: e.onChanged,
-                      child: e.child,
-                      ffi: widget.ffi,
-                    ),
-                    widget.ffi))
+            menuChildren: children
+                .map((e) => _buildPointerTrackWidget(e, widget.ffi))
                 .toList(),
             child: _buildTitlebarPill(
-              icon: Icons.visibility_off_rounded,
-              label: translate('Privacy mode'),
-              active: isOn || _privacyMenuOpen,
-              hover: _privacyHover,
+              icon: icon,
+              label: label,
+              trailingIcon: Icons.keyboard_arrow_down_rounded,
+              active: activeMode || _controlModeMenuOpen,
+              hover: _controlModeHover,
             ),
           ),
         ],
@@ -4446,6 +4589,7 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
         state: widget.state,
         setFullscreen: _setFullscreen,
         asMenuEntry: true,
+        includePrivacyMode: false,
       ),
       _ControlMenu(
         id: widget.id,
@@ -4454,10 +4598,16 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
         asMenuEntry: true,
       ),
       if (widget.ffi.connType == ConnType.defaultConn)
+        _ControlModeMenu(
+          id: widget.id,
+          ffi: widget.ffi,
+        ),
+      if (widget.ffi.connType == ConnType.defaultConn)
         _KeyboardMenu(
           id: widget.id,
           ffi: widget.ffi,
           asMenuEntry: true,
+          includeViewMode: false,
         ),
       _ChatMenu(
         id: widget.id,
@@ -4659,9 +4809,9 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
       final quickRecord = widget.inFullscreenCapsule
           ? null
           : _buildQuickRecord(context);
-      final quickPrivacy = widget.inFullscreenCapsule
+      final quickControlMode = widget.inFullscreenCapsule
           ? null
-          : _buildQuickPrivacyMode(context, pillTheme);
+          : _buildQuickControlMode(context, pillTheme);
       final showMute = widget.showQuickMute &&
           widget.ffi.connType == ConnType.defaultConn &&
           widget.ffi.ffiModel.permissions['audio'] != false;
@@ -4680,7 +4830,7 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
               margin: const EdgeInsets.only(right: 6),
               color: const Color(0xFFE5E7EB),
             ),
-          if (quickPrivacy != null) quickPrivacy.marginOnly(right: 6),
+          if (quickControlMode != null) quickControlMode.marginOnly(right: 6),
           if (!widget.inFullscreenCapsule)
             _buildQuickHigh60().marginOnly(right: 6),
           Theme(
@@ -4694,6 +4844,7 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
                     state: widget.state,
                     setFullscreen: _setFullscreen,
                     asTitlebarPill: true,
+                    includePrivacyMode: false,
                     onMenuClose: _scheduleRefreshImageQuality,
                   ).marginOnly(right: 6),
                   _ControlMenu(

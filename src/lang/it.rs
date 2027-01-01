@@ -874,5 +874,11 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Today", ""),
         ("After date & time", ""),
         ("Start date & time", ""),
+        ("Control mode", ""),
+        ("Files", ""),
+        ("Camera", ""),
+        ("View", ""),
+        ("Privacy", ""),
+        ("Privacy mode is not available", ""),
    ].iter().cloned().collect();
 }

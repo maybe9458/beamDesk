@@ -31,12 +31,14 @@ class BeaconWordmark extends StatelessWidget {
 }
 
 class BeaconCoast extends StatelessWidget {
-  const BeaconCoast({super.key});
+  final BoxFit fit;
+
+  const BeaconCoast({super.key, this.fit = BoxFit.contain});
 
   @override
   Widget build(BuildContext context) {
     return Image.asset('assets/beacon_coast.png',
-        fit: BoxFit.contain,
+        fit: fit,
         alignment: Alignment.bottomLeft,
         excludeFromSemantics: true,
         color: beaconBlue);

@@ -24,6 +24,7 @@ import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../utils/image.dart';
 import '../widgets/dialog.dart';
+import '../widgets/bar_right_click_button.dart';
 import '../widgets/custom_scale_widget.dart';
 import '../widgets/landscape_virtual_keyboard.dart';
 
@@ -75,7 +76,9 @@ class RemotePage extends StatefulWidget {
       this.loginMethod = '',
       this.password,
       this.isSharedPassword,
-      this.forceRelay})
+      this.forceRelay,
+      this.initialViewOnly = false,
+      this.initialPrivacyMode = false})
       : super(key: key);
 
   final String id;
@@ -83,6 +86,8 @@ class RemotePage extends StatefulWidget {
   final String? password;
   final bool? isSharedPassword;
   final bool? forceRelay;
+  final bool initialViewOnly;
+  final bool initialPrivacyMode;
 
   @override
   State<RemotePage> createState() => _RemotePageState(id);
@@ -108,6 +113,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   Worker? _waylandKeyboardGateWorker;
   bool _waylandKeyboardGateInitialized = false;
+  bool _initialViewOnlyChecked = false;
+  bool _appliedInitialViewOnly = false;
+  bool _initialPrivacyModeChecked = false;
 
   InputModel get inputModel => gFFI.inputModel;
   SessionID get sessionId => gFFI.sessionId;
@@ -167,6 +175,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         registerSessionShortcutActions(gFFI);
         _registerMobileChatShortcut();
         registerToolbarShortcuts(context, widget.id, gFFI);
+        _applyInitialPrivacyModeIfNeeded();
       }
     });
     WidgetsBinding.instance.addObserver(this);
@@ -179,11 +188,177 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _waylandKeyboardGateWorker = ever(gFFI.ffiModel.pi.isSet, (bool isSet) {
       if (isSet) {
         _initWaylandKeyboardGateIfNeeded();
+        _applyInitialViewOnlyIfNeeded();
       }
     });
     if (gFFI.ffiModel.pi.isSet.value) {
       _initWaylandKeyboardGateIfNeeded();
+      _applyInitialViewOnlyIfNeeded();
     }
+  }
+
+  Future<void> _applyInitialViewOnlyIfNeeded() async {
+    if (!mounted || _initialViewOnlyChecked || !widget.initialViewOnly) return;
+    _initialViewOnlyChecked = true;
+    final ffiModel = gFFI.ffiModel;
+    if (ffiModel.viewOnly ||
+        !ffiModel.keyboard ||
+        versionCmp(ffiModel.pi.version, '1.2.0') < 0) {
+      return;
+    }
+    _appliedInitialViewOnly = true;
+    await bind.sessionToggleOption(
+        sessionId: sessionId, value: kOptionToggleViewOnly);
+    if (!mounted) return;
+    final viewOnly = await bind.sessionGetToggleOption(
+        sessionId: sessionId, arg: kOptionToggleViewOnly);
+    if (!mounted) return;
+    ffiModel.setViewOnly(widget.id, viewOnly ?? true);
+  }
+
+  Future<void> _toggleViewOnly() async {
+    final ffiModel = gFFI.ffiModel;
+    if (!ffiModel.keyboard || versionCmp(ffiModel.pi.version, '1.2.0') < 0) {
+      return;
+    }
+    final next = !ffiModel.viewOnly;
+    if (!next) {
+      _appliedInitialViewOnly = false;
+    }
+    await bind.sessionToggleOption(
+        sessionId: sessionId, value: kOptionToggleViewOnly);
+    if (!mounted) return;
+    final viewOnly = await bind.sessionGetToggleOption(
+        sessionId: sessionId, arg: kOptionToggleViewOnly);
+    if (!mounted) return;
+    final active = viewOnly ?? next;
+    ffiModel.setViewOnly(widget.id, active);
+    if (active) {
+      if (_showEdit) {
+        _closeSystemKeyboard();
+      }
+      if (_showLandscapeKeyboard || _showGestureHelp) {
+        setState(() {
+          _showLandscapeKeyboard = false;
+          _showGestureHelp = false;
+        });
+      }
+    }
+  }
+
+  void _applyInitialPrivacyModeIfNeeded() {
+    if (!mounted || _initialPrivacyModeChecked || !widget.initialPrivacyMode) {
+      return;
+    }
+    _initialPrivacyModeChecked = true;
+    final ffiModel = gFFI.ffiModel;
+    final privacyModeState = PrivacyModeState.find(widget.id);
+    if (privacyModeState.isNotEmpty) return;
+    final hasPrivacy = ffiModel.pi.features.privacyMode &&
+        ffiModel.keyboard &&
+        !ffiModel.viewOnly;
+    final privacyModeList = hasPrivacy
+        ? toolbarPrivacyMode(privacyModeState, context, widget.id, gFFI)
+        : const <TToggleMenu>[];
+    if (privacyModeList.isEmpty || privacyModeList[0].onChanged == null) {
+      showToast(translate('Privacy mode is not available'));
+      return;
+    }
+    privacyModeList[0].onChanged?.call(true);
+  }
+
+  void _turnOffPrivacyMode() {
+    final privacyModeState = PrivacyModeState.find(widget.id);
+    if (privacyModeState.isEmpty) return;
+    final items =
+        toolbarPrivacyMode(privacyModeState, context, widget.id, gFFI);
+    for (final item in items) {
+      if (item.value && item.onChanged != null) {
+        item.onChanged?.call(false);
+        return;
+      }
+    }
+  }
+
+  void _showControlModeDialog() {
+    setState(() => _showEdit = false);
+    final privacyModeState = PrivacyModeState.find(widget.id);
+    final viewOnlyRx = gFFI.ffiModel.viewOnly.obs;
+    gFFI.dialogManager.show((setState, close, dialogContext) {
+      return CustomAlertDialog(
+        title: Text(translate('Control mode')),
+        content: Obx(() {
+          final ffiModel = gFFI.ffiModel;
+          final privacyActive = privacyModeState.isNotEmpty;
+          final viewOnly = viewOnlyRx.value;
+          final canViewOnly = ffiModel.keyboard &&
+              versionCmp(ffiModel.pi.version, '1.2.0') >= 0;
+          final hasPrivacy =
+              (ffiModel.pi.features.privacyMode && ffiModel.keyboard) ||
+                  privacyActive;
+          final privacyModeList = hasPrivacy
+              ? toolbarPrivacyMode(privacyModeState, context, widget.id, gFFI)
+              : const <TToggleMenu>[];
+          final children = <Widget>[];
+          if (canViewOnly) {
+            children.add(CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              visualDensity: VisualDensity.compact,
+              value: viewOnly,
+              title: Text(translate('View Mode')),
+              onChanged: (v) async {
+                if (v == null) return;
+                await _toggleViewOnly();
+                viewOnlyRx.value = gFFI.ffiModel.viewOnly;
+              },
+            ));
+          }
+          if (privacyModeList.isNotEmpty) {
+            if (children.isNotEmpty) {
+              children.add(const Divider(color: MyTheme.border));
+            }
+            if (privacyModeList.length == 1) {
+              children.add(CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                visualDensity: VisualDensity.compact,
+                value: privacyModeList[0].value,
+                title: privacyModeList[0].child,
+                onChanged: privacyModeList[0].onChanged,
+              ));
+            } else {
+              children.add(Padding(
+                padding: const EdgeInsets.only(top: 4, bottom: 2),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    translate('Privacy mode'),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(dialogContext).hintColor,
+                    ),
+                  ),
+                ),
+              ));
+              for (final item in privacyModeList) {
+                children.add(CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  visualDensity: VisualDensity.compact,
+                  value: item.value,
+                  title: item.child,
+                  onChanged: item.onChanged,
+                ));
+              }
+            }
+          }
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: children,
+          );
+        }),
+      );
+    }, clickMaskDismiss: true, backDismiss: true).then((_) {
+      _disableAndroidSoftKeyboard();
+    });
   }
 
   @override
@@ -197,7 +372,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // down. The reconnect then re-attaches to the leaked session and is stuck on
     // "Connecting...". Dispatching it here makes teardown happen synchronously on
     // pop; the `sessionClose` in `gFFI.close()` becomes a no-op once removed.
-    unawaited(bind.sessionClose(sessionId: sessionId));
+    final restoreViewOnly = _appliedInitialViewOnly && gFFI.ffiModel.viewOnly;
+    _appliedInitialViewOnly = false;
+    Future<void>? closeFuture;
+    if (restoreViewOnly) {
+      closeFuture = bind
+          .sessionToggleOption(
+              sessionId: sessionId, value: kOptionToggleViewOnly)
+          .whenComplete(() => bind.sessionClose(sessionId: sessionId));
+      unawaited(closeFuture);
+    } else {
+      unawaited(bind.sessionClose(sessionId: sessionId));
+    }
     // https://github.com/flutter/flutter/issues/64935
     super.dispose();
     gFFI.dialogManager.hideMobileActionsOverlay(store: false);
@@ -210,7 +396,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     clearWaylandKeyboardPromptSuppressedForConnection(sessionId.toString());
     _waylandKeyboardGateWorker?.dispose();
     inputModel.keyboardInputAllowed = true;
-    await gFFI.close();
+    if (closeFuture != null) {
+      await closeFuture;
+    }
+    await gFFI.close(closeSession: closeFuture == null);
     _timer?.cancel();
     _iosKeyboardWorkaroundTimer?.cancel();
     gFFI.dialogManager.dismissAll();
@@ -670,6 +859,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     child: LandscapeVirtualKeyboard(
                       inputModel: inputModel,
                       peerPlatform: gFFI.ffiModel.pi.platform,
+                      onCommitText: (text) {
+                        if (inputModel.keyboardInputAllowed &&
+                            text.isNotEmpty) {
+                          bind.sessionInputString(
+                              sessionId: sessionId, value: text);
+                        }
+                      },
                       onSwitchToSystemIme: _openSystemKeyboard,
                       onClose: () =>
                           setState(() => _showLandscapeKeyboard = false),
@@ -700,7 +896,24 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     );
   }
 
-  List<Widget> _buildBarActionButtons(FfiModel ffiModel) {
+  bool _showBarRightClick(FfiModel ffiModel) =>
+      !isWebDesktop &&
+      !ffiModel.viewOnly &&
+      ffiModel.keyboard &&
+      !ffiModel.isPeerAndroid &&
+      !ffiModel.touchMode;
+
+  Widget _buildBarRightClickButton({bool large = false}) {
+    return MobileBarRightClickButton(
+      large: large,
+      onSyncCursor: () => gFFI.cursorModel.syncCursorPosition(),
+      onRightDown: () => gFFI.inputModel.tapDown(MouseButtons.right),
+      onRightUp: () => gFFI.inputModel.tapUp(MouseButtons.right),
+    );
+  }
+
+  List<Widget> _buildBarActionButtons(FfiModel ffiModel,
+      {bool includeRightClick = false}) {
     return <Widget>[
           IconButton(
             color: Colors.white,
@@ -716,7 +929,50 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               setState(() => _showEdit = false);
               showOptions(context, widget.id, gFFI.dialogManager);
             },
-          )
+          ),
+          if (!isWebDesktop)
+            Obx(() {
+              final privacyModeState = PrivacyModeState.find(widget.id);
+              final privacyActive = privacyModeState.isNotEmpty;
+              final canViewOnly = ffiModel.keyboard &&
+                  versionCmp(ffiModel.pi.version, '1.2.0') >= 0;
+              final hasPrivacy =
+                  (ffiModel.pi.features.privacyMode && ffiModel.keyboard) ||
+                      privacyActive;
+              final privacyModeList = hasPrivacy
+                  ? toolbarPrivacyMode(
+                      privacyModeState, context, widget.id, gFFI)
+                  : const <TToggleMenu>[];
+              if (!canViewOnly && privacyModeList.isEmpty) {
+                return const SizedBox.shrink();
+              }
+              final active = ffiModel.viewOnly || privacyActive;
+              final iconData = privacyActive && !ffiModel.viewOnly
+                  ? Icons.visibility_off_rounded
+                  : Icons.visibility_outlined;
+              return IconButton(
+                tooltip: translate('Control mode'),
+                onPressed: privacyModeList.isEmpty
+                    ? _toggleViewOnly
+                    : _showControlModeDialog,
+                icon: Container(
+                  width: 30,
+                  height: 30,
+                  decoration: active
+                      ? BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(8),
+                        )
+                      : null,
+                  alignment: Alignment.center,
+                  child: Icon(
+                    iconData,
+                    size: 21,
+                    color: active ? MyTheme.accent : Colors.white,
+                  ),
+                ),
+              );
+            }),
         ] +
         (isWebDesktop || ffiModel.viewOnly || !ffiModel.keyboard
             ? []
@@ -746,6 +1002,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       onPressed: () => setState(
                           () => _showGestureHelp = !_showGestureHelp),
                     ),
+                    if (includeRightClick && _showBarRightClick(ffiModel))
+                      _buildBarRightClickButton(),
                   ]) +
         (isWeb
             ? []
@@ -799,15 +1057,25 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       mainAxisSize: MainAxisSize.min,
                       children: _buildBarActionButtons(ffiModel),
                     ),
-                    Obx(() => IconButton(
-                          color: Colors.white,
-                          icon: const Icon(Icons.chevron_left),
-                          onPressed: gFFI.ffiModel.waitForFirstImage.isTrue
-                              ? null
-                              : () {
-                                  setState(() => _showBar = !_showBar);
-                                },
-                        )),
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_showBarRightClick(ffiModel))
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6, bottom: 2),
+                            child: _buildBarRightClickButton(large: true),
+                          ),
+                        Obx(() => IconButton(
+                              color: Colors.white,
+                              icon: const Icon(Icons.chevron_left),
+                              onPressed: gFFI.ffiModel.waitForFirstImage.isTrue
+                                  ? null
+                                  : () {
+                                      setState(() => _showBar = !_showBar);
+                                    },
+                            )),
+                      ],
+                    ),
                   ],
                 ),
               ),
@@ -823,21 +1091,31 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     return BottomAppBar(
       elevation: 10,
       color: MyTheme.accent,
-      child: Row(
-        mainAxisSize: MainAxisSize.max,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: <Widget>[
-          Row(children: _buildBarActionButtons(ffiModel)),
-          Obx(() => IconButton(
-                color: Colors.white,
-                icon: Icon(Icons.expand_more),
-                onPressed: gFFI.ffiModel.waitForFirstImage.isTrue
-                    ? null
-                    : () {
-                        setState(() => _showBar = !_showBar);
-                      },
-              )),
-        ],
+      child: Theme(
+        data: Theme.of(context).copyWith(visualDensity: VisualDensity.compact),
+        child: Row(
+          mainAxisSize: MainAxisSize.max,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: <Widget>[
+            Expanded(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                    children: _buildBarActionButtons(ffiModel,
+                        includeRightClick: true)),
+              ),
+            ),
+            Obx(() => IconButton(
+                  color: Colors.white,
+                  icon: Icon(Icons.expand_more),
+                  onPressed: gFFI.ffiModel.waitForFirstImage.isTrue
+                      ? null
+                      : () {
+                          setState(() => _showBar = !_showBar);
+                        },
+                )),
+          ],
+        ),
       ),
     );
   }
@@ -848,6 +1126,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       !gFFI.inputModel.relativeMouseMode.value;
 
   Widget getBodyForMobile() {
+    final ffiModel = Provider.of<FfiModel>(context);
+    final canExitViewOnly = ffiModel.keyboard &&
+        versionCmp(ffiModel.pi.version, '1.2.0') >= 0;
     return Container(
         color: MyTheme.canvasColor,
         child: Stack(children: () {
@@ -858,6 +1139,58 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               right: 10,
               child: QualityMonitor(gFFI.qualityMonitorModel),
             ),
+            Obx(() {
+              final waiting = gFFI.ffiModel.waitForFirstImage.isTrue;
+              final privacyActive =
+                  PrivacyModeState.find(widget.id).isNotEmpty;
+              if (waiting || (!ffiModel.viewOnly && !privacyActive)) {
+                return const SizedBox.shrink();
+              }
+              final isView = ffiModel.viewOnly;
+              final badgeIcon = isView
+                  ? Icons.visibility_outlined
+                  : Icons.visibility_off_rounded;
+              final badgeLabel =
+                  translate(isView ? 'View Mode' : 'Privacy mode');
+              final VoidCallback? onTap = isView
+                  ? (canExitViewOnly ? _toggleViewOnly : null)
+                  : _turnOffPrivacyMode;
+              return Align(
+                alignment: Alignment.topCenter,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Material(
+                    color: Colors.black.withOpacity(0.68),
+                    shape: StadiumBorder(
+                      side: BorderSide(color: Colors.white.withOpacity(0.28)),
+                    ),
+                    child: InkWell(
+                      customBorder: const StadiumBorder(),
+                      onTap: onTap,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 5),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(badgeIcon, size: 14, color: Colors.white),
+                            const SizedBox(width: 5),
+                            Text(
+                              badgeLabel,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }),
             Obx(() {
               final chatKeyboardRequested =
                   gFFI.chatModel.softKeyboardRequested.value;
@@ -905,14 +1238,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           if (showCursorPaint) {
             paints.add(CursorPaint(widget.id));
           }
-          if (gFFI.ffiModel.touchMode) {
-            paints.add(FloatingMouse(
-              ffi: gFFI,
-            ));
-          } else {
-            paints.add(FloatingMouseWidgets(
-              ffi: gFFI,
-            ));
+          if (!ffiModel.viewOnly) {
+            if (ffiModel.touchMode) {
+              paints.add(FloatingMouse(
+                ffi: gFFI,
+              ));
+            } else {
+              paints.add(FloatingMouseWidgets(
+                ffi: gFFI,
+              ));
+            }
           }
           return paints;
         }()));

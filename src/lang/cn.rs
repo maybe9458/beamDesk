@@ -463,7 +463,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Me", "我"),
         ("identical_file_tip", "此文件与对方的一致"),
         ("show_monitors_tip", "在工具栏上显示监视器"),
-        ("View Mode", "浏览模式"),
+        ("View Mode", "观看模式"),
         ("verify_rustdesk_password_tip", "验证 RustDesk 密码"),
         ("No need to elevate", "无需提升权限"),
         ("System Sound", "系统音频"),
@@ -874,5 +874,11 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Today", "今天"),
         ("After date & time", "指定日期时间之后"),
         ("Start date & time", "起始日期与时间"),
+        ("Control mode", "控制模式"),
+        ("Files", "文件"),
+        ("Camera", "摄像头"),
+        ("View", "观看"),
+        ("Privacy", "隐私"),
+        ("Privacy mode is not available", "被控端不支持或未允许隐私模式"),
     ].iter().cloned().collect();
 }

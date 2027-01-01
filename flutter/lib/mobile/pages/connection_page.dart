@@ -307,68 +307,94 @@ class _ConnectionPageState extends State<ConnectionPage> {
             _buildAccountAction(),
           ],
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 8),
         BeaconConnectBar(
             field: field, label: translate('Connect'), onConnect: onConnect),
-        const SizedBox(height: 2),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(children: [
-            TextButton.icon(
-              style: TextButton.styleFrom(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              icon: const Icon(Icons.folder_outlined, size: 16),
-              onPressed: () =>
-                  connect(context, _idController.id, isFileTransfer: true),
-              label: Text(translate('Transfer file'),
-                  style: const TextStyle(fontSize: 12.5)),
-            ),
-            const SizedBox(width: 4),
-            TextButton.icon(
-              style: TextButton.styleFrom(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              icon: const Icon(Icons.terminal, size: 16),
-              onPressed: () =>
-                  connect(context, _idController.id, isTerminal: true),
-              label: Text(translate('Terminal'),
-                  style: const TextStyle(fontSize: 12.5)),
-            ),
-            const SizedBox(width: 4),
-            TextButton.icon(
-              style: TextButton.styleFrom(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              icon: const Icon(Icons.videocam_outlined, size: 16),
-              onPressed: () =>
-                  connect(context, _idController.id, isViewCamera: true),
-              label: Text(translate('View camera'),
-                  style: const TextStyle(fontSize: 12.5)),
-            ),
-          ]),
-        ),
       ],
+    );
+    Widget buildQuickAction({
+      required IconData icon,
+      required String label,
+      required VoidCallback onPressed,
+    }) {
+      return TextButton.icon(
+        style: TextButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+          minimumSize: Size.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        icon: Icon(icon, size: 15),
+        onPressed: onPressed,
+        label: Text(label, style: const TextStyle(fontSize: 12.5)),
+      );
+    }
+
+    final quickActions = LayoutBuilder(
+      builder: (context, constraints) {
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: constraints.maxWidth),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                buildQuickAction(
+                  icon: Icons.folder_outlined,
+                  label: translate('Files'),
+                  onPressed: () =>
+                      connect(context, _idController.id, isFileTransfer: true),
+                ),
+                buildQuickAction(
+                  icon: Icons.terminal,
+                  label: translate('Terminal'),
+                  onPressed: () =>
+                      connect(context, _idController.id, isTerminal: true),
+                ),
+                buildQuickAction(
+                  icon: Icons.videocam_outlined,
+                  label: translate('Camera'),
+                  onPressed: () =>
+                      connect(context, _idController.id, isViewCamera: true),
+                ),
+                buildQuickAction(
+                  icon: Icons.visibility_outlined,
+                  label: translate('View'),
+                  onPressed: () =>
+                      connect(context, _idController.id, viewOnly: true),
+                ),
+                buildQuickAction(
+                  icon: Icons.visibility_off_outlined,
+                  label: translate('Privacy'),
+                  onPressed: () =>
+                      connect(context, _idController.id, privacyMode: true),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
     final child = Padding(
       padding: const EdgeInsets.only(top: 2, bottom: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          if (showSideCoast) ...[
-            const SizedBox(width: 82, height: 88, child: BeaconCoast()),
-            const SizedBox(width: 8),
-          ],
-          Expanded(child: rightColumn),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              if (showSideCoast) ...[
+                const SizedBox(
+                  width: 88,
+                  height: 96,
+                  child: ClipRect(child: BeaconCoast(fit: BoxFit.cover)),
+                ),
+                const SizedBox(width: 8),
+              ],
+              Expanded(child: rightColumn),
+            ],
+          ),
+          const SizedBox(height: 4),
+          quickActions,
         ],
       ),
     );
