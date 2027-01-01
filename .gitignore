@@ -82,3 +82,5 @@ flutter/web/
 /md/
 # Standalone closed-source P2P component
 /nextp2p/
+# Local docs (do not push to GitHub)
+/docs/
