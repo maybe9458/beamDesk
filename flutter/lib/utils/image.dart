@@ -112,10 +112,10 @@ class ImagePainter extends CustomPainter {
     // https://api.flutter-io.cn/flutter/dart-ui/FilterQuality.html
     var paint = Paint();
     if ((scale - 1.0).abs() > 0.001) {
-      paint.filterQuality = FilterQuality.medium;
-      if (scale > 10.00000) {
-        paint.filterQuality = FilterQuality.high;
-      }
+      // Avoid FilterQuality.medium here: decoded remote frames are replaced
+      // every frame, so generating a full mipmap pyramid per frame wastes GPU.
+      paint.filterQuality =
+          scale > 10.00000 ? FilterQuality.high : FilterQuality.low;
     }
     // It's strange that if (scale < 0.5 && paint.filterQuality == FilterQuality.medium)
     // The canvas.drawImage will not work on web

@@ -431,6 +431,9 @@ class FfiModel with ChangeNotifier {
         parent.target?.serverModel.onClientRemove(evt);
       } else if (name == 'update_quality_status') {
         parent.target?.qualityMonitorModel.updateQualityStatus(evt);
+      } else if (name == 'update_peer_network_type') {
+        parent.target?.qualityMonitorModel
+            .updatePeerNetworkType(evt['type']?.toString() ?? 'unknown');
       } else if (name == 'update_block_input_state') {
         updateBlockInputState(evt, peerId);
       } else if (name == 'update_screen_lock_state') {
@@ -839,6 +842,9 @@ class FfiModel with ChangeNotifier {
       await parent.target?.canvasModel
           .updateViewStyle(refreshMousePos: updateCursorPos);
       _updateSessionWidthHeight(sessionId);
+      if (isAndroid && _pi.currentDisplay >= 0) {
+        parent.target?.textureModel.updateCurrentDisplay(_pi.currentDisplay);
+      }
 
       // Keep pointer lock center in sync when using relative mouse mode.
       // Note: updatePointerLockCenter is async-safe (handles errors internally),
@@ -2137,27 +2143,50 @@ class ImageModel with ChangeNotifier {
     return true;
   }
 
+  bool get hasFrame =>
+      _image != null ||
+      (_useTextureRender &&
+          parent.target?.ffiModel.waitForFirstImage.value == false &&
+          (parent.target?.ffiModel.rect?.width ?? 0) > 0 &&
+          (parent.target?.ffiModel.rect?.height ?? 0) > 0);
+
+  Size? get _frameSize {
+    if (_image != null) {
+      return Size(_image!.width.toDouble(), _image!.height.toDouble());
+    }
+    if (_useTextureRender) {
+      final rect = parent.target?.ffiModel.rect;
+      if (rect != null && rect.width > 0 && rect.height > 0) {
+        return Size(rect.width, rect.height);
+      }
+    }
+    return null;
+  }
+
   // mobile only
   double get maxScale {
-    if (_image == null) return 1.5;
+    final frameSize = _frameSize;
+    if (frameSize == null) return 1.5;
     final size = parent.target!.canvasModel.getSize();
-    final xscale = size.width / _image!.width;
-    final yscale = size.height / _image!.height;
+    final xscale = size.width / frameSize.width;
+    final yscale = size.height / frameSize.height;
     return max(1.5, max(xscale, yscale));
   }
 
   // mobile only
   double get minScale {
-    if (_image == null) return 1.5;
+    final frameSize = _frameSize;
+    if (frameSize == null) return 1.5;
     final size = parent.target!.canvasModel.getSize();
-    final xscale = size.width / _image!.width;
-    final yscale = size.height / _image!.height;
+    final xscale = size.width / frameSize.width;
+    final yscale = size.height / frameSize.height;
     return min(xscale, yscale) / 1.5;
   }
 
   updateUserTextureRender() {
     final preValue = _useTextureRender;
-    _useTextureRender = isDesktop && bind.mainGetUseTextureRender();
+    _useTextureRender =
+        (isDesktop || isAndroid) && bind.mainGetUseTextureRender();
     if (preValue != _useTextureRender) {
       notifyListeners();
     }
@@ -2852,7 +2881,7 @@ class CanvasModel with ChangeNotifier {
 
   // mobile only
   updateScale(double v, Offset focalPoint) {
-    if (parent.target?.imageModel.image == null) return;
+    if (parent.target?.imageModel.hasFrame != true) return;
     final s = _scale;
     _scale *= v;
     final maxs = parent.target?.imageModel.maxScale ?? 1;
@@ -3485,7 +3514,7 @@ class CursorModel with ChangeNotifier {
     }
     double dx = delta.dx;
     double dy = delta.dy;
-    if (parent.target?.imageModel.image == null) return;
+    if (parent.target?.imageModel.hasFrame != true) return;
     final scale = parent.target?.canvasModel.scale ?? 1.0;
     dx /= scale;
     dy /= scale;
@@ -4009,13 +4038,71 @@ class CursorModel with ChangeNotifier {
   }
 }
 
+const MethodChannel kAndroidNetworkChannel =
+    MethodChannel('beamdesk/android_network');
+
+bool isCellularNetworkType(String? networkType) {
+  return networkType == '4g' ||
+      networkType == '5g' ||
+      networkType == 'cellular';
+}
+
+String networkTypeShortLabel(String? networkType) {
+  switch (networkType) {
+    case '5g':
+      return '5G';
+    case '4g':
+      return '4G';
+    case 'cellular':
+      return '4G/5G';
+    case 'wifi':
+      return 'Wi-Fi';
+    default:
+      return '-';
+  }
+}
+
+String formatTrafficRate(int bytesPerSec) {
+  final v = bytesPerSec < 0 ? 0 : bytesPerSec;
+  if (v < 1024) {
+    return '${v}B/s';
+  }
+  if (v < 1024 * 1024) {
+    final kb = v / 1024.0;
+    return '${kb >= 100 ? kb.toStringAsFixed(0) : kb.toStringAsFixed(1)}KB/s';
+  }
+  final mb = v / (1024.0 * 1024.0);
+  return '${mb >= 100 ? mb.toStringAsFixed(0) : mb.toStringAsFixed(1)}MB/s';
+}
+
+String formatTrafficBytes(int bytes) {
+  final v = bytes < 0 ? 0 : bytes;
+  if (v < 1024) {
+    return '${v}B';
+  }
+  if (v < 1024 * 1024) {
+    final kb = v / 1024.0;
+    return '${kb >= 100 ? kb.toStringAsFixed(0) : kb.toStringAsFixed(1)}KB';
+  }
+  if (v < 1024 * 1024 * 1024) {
+    final mb = v / (1024.0 * 1024.0);
+    return '${mb >= 100 ? mb.toStringAsFixed(0) : mb.toStringAsFixed(1)}MB';
+  }
+  final gb = v / (1024.0 * 1024.0 * 1024.0);
+  return '${gb.toStringAsFixed(2)}GB';
+}
+
 class QualityMonitorData {
   String? speed;
+  int speedBps = 0;
+  int totalBytes = 0;
   String? fps;
   String? delay;
   String? targetBitrate;
   String? codecFormat;
   String? chroma;
+  String localNetworkType = 'unknown';
+  String peerNetworkType = 'unknown';
 }
 
 class QualityMonitorModel with ChangeNotifier {
@@ -4023,10 +4110,127 @@ class QualityMonitorModel with ChangeNotifier {
 
   QualityMonitorModel(this.parent);
   var _show = false;
+  var _networkMonitorStarted = false;
   final _data = QualityMonitorData();
 
   bool get show => _show;
   QualityMonitorData get data => _data;
+
+  bool get isLocalCellular => isCellularNetworkType(_data.localNetworkType);
+  bool get isPeerCellular => isCellularNetworkType(_data.peerNetworkType);
+  bool get isAnyCellular => isLocalCellular || isPeerCellular;
+
+  int? get effectiveDelayMs {
+    final raw = _data.delay;
+    if (raw == null || raw.isEmpty) return null;
+    if ((_data.fps ?? '').replaceAll(' ', '').replaceAll('0', '').isEmpty) {
+      return 0;
+    }
+    return int.tryParse(raw);
+  }
+
+  String get formattedSpeed {
+    if (_data.speedBps > 0) {
+      return formatTrafficRate(_data.speedBps);
+    }
+    return _data.speed ?? '0KB/s';
+  }
+
+  String get formattedTotalTraffic => formatTrafficBytes(_data.totalBytes);
+
+  String? get cellularBadgeLabel {
+    final localCell = isLocalCellular;
+    final peerCell = isPeerCellular;
+    if (localCell && peerCell) {
+      return '${networkTypeShortLabel(_data.localNetworkType)}/对端';
+    }
+    if (localCell) {
+      return networkTypeShortLabel(_data.localNetworkType);
+    }
+    if (peerCell) {
+      return '对端${networkTypeShortLabel(_data.peerNetworkType)}';
+    }
+    return null;
+  }
+
+  String? get cellularBannerText {
+    final localCell = isLocalCellular;
+    final peerCell = isPeerCellular;
+    if (localCell && peerCell) {
+      return '双方使用移动流量（本机${networkTypeShortLabel(_data.localNetworkType)} / 被控${networkTypeShortLabel(_data.peerNetworkType)}）';
+    }
+    if (localCell) {
+      return '当前使用移动流量（本机 ${networkTypeShortLabel(_data.localNetworkType)}）';
+    }
+    if (peerCell) {
+      return '被控端使用移动流量（被控 ${networkTypeShortLabel(_data.peerNetworkType)}）';
+    }
+    return null;
+  }
+
+  String get networkLinkDescription {
+    final localLabel = networkTypeShortLabel(_data.localNetworkType);
+    final peerLabel = networkTypeShortLabel(_data.peerNetworkType);
+    if (localLabel == '-' && peerLabel == '-') return '-';
+    return '本机$localLabel → 被控$peerLabel';
+  }
+
+  Future<void> startNetworkMonitor() async {
+    if (!isAndroid || _networkMonitorStarted) return;
+    _networkMonitorStarted = true;
+    kAndroidNetworkChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onNetworkTypeChanged') {
+        updateLocalNetworkType(call.arguments?.toString() ?? 'unknown');
+      }
+    });
+    try {
+      final initial =
+          await kAndroidNetworkChannel.invokeMethod<String>('getNetworkType');
+      if (_networkMonitorStarted && initial != null && initial.isNotEmpty) {
+        updateLocalNetworkType(initial);
+      }
+    } catch (_) {
+      // Ignore on unsupported/test environments.
+    }
+  }
+
+  void stopNetworkMonitor() {
+    if (_networkMonitorStarted) {
+      _networkMonitorStarted = false;
+      if (isAndroid) {
+        kAndroidNetworkChannel.setMethodCallHandler(null);
+      }
+    }
+  }
+
+  void updateLocalNetworkType(String networkType) {
+    final normalized = networkType.toLowerCase();
+    if (_data.localNetworkType != normalized) {
+      _data.localNetworkType = normalized;
+      notifyListeners();
+    }
+  }
+
+  void updatePeerNetworkType(String networkType) {
+    final normalized = networkType.toLowerCase();
+    if (_data.peerNetworkType != normalized) {
+      _data.peerNetworkType = normalized;
+      notifyListeners();
+    }
+  }
+
+  void resetSessionTraffic() {
+    _data.speed = null;
+    _data.speedBps = 0;
+    _data.totalBytes = 0;
+    _data.fps = null;
+    _data.delay = null;
+    _data.targetBitrate = null;
+    _data.codecFormat = null;
+    _data.chroma = null;
+    _data.peerNetworkType = 'unknown';
+    notifyListeners();
+  }
 
   // Only a WebRTC session on the web names its transport here: web has no
   // session tab to show it on (the desktop tab's tooltip already does), and
@@ -4054,6 +4258,14 @@ class QualityMonitorModel with ChangeNotifier {
     try {
       if (evt.containsKey('speed') && (evt['speed'] as String).isNotEmpty) {
         _data.speed = evt['speed'];
+      }
+      if (evt.containsKey('speed_bps') &&
+          (evt['speed_bps'] as String).isNotEmpty) {
+        _data.speedBps = int.tryParse(evt['speed_bps']) ?? _data.speedBps;
+      }
+      if (evt.containsKey('total_bytes') &&
+          (evt['total_bytes'] as String).isNotEmpty) {
+        _data.totalBytes = int.tryParse(evt['total_bytes']) ?? _data.totalBytes;
       }
       if (evt.containsKey('fps') && (evt['fps'] as String).isNotEmpty) {
         final fps = jsonDecode(evt['fps']) as Map<String, dynamic>;
@@ -4309,11 +4521,11 @@ class FFI {
       }
       ffiModel.pi.currentDisplay = display;
     }
-    if (isDesktop && connType == ConnType.defaultConn) {
+    if ((isDesktop || isAndroid) && connType == ConnType.defaultConn) {
       textureModel.updateCurrentDisplay(display ?? 0);
     }
     // FIXME: separate cameras displays or shift all indices.
-    if (isDesktop && connType == ConnType.viewCamera) {
+    if ((isDesktop || isAndroid) && connType == ConnType.viewCamera) {
       // FIXME: currently the default 0 is not used.
       textureModel.updateCurrentDisplay(display ?? 0);
     }
@@ -4455,6 +4667,9 @@ class FFI {
         await canvasModel.updateViewStyle();
         await canvasModel.updateScrollStyle();
         await canvasModel.initializeEdgeScrollEdgeThickness();
+        if (imageModel.useTextureRender && imageModel.image == null) {
+          await initializeCursorAndCanvas(this);
+        }
         for (final cb in imageModel.callbacksOnFirstImage) {
           cb(id);
         }
@@ -4505,7 +4720,7 @@ class FFI {
       model.dispose();
     }
     _terminalModels.clear();
-    if (imageModel.image != null && !isWebDesktop) {
+    if (imageModel.hasFrame && !isWebDesktop) {
       await setCanvasConfig(
           sessionId,
           cursorModel.x,
@@ -4516,6 +4731,8 @@ class FFI {
           ffiModel.pi.currentDisplay);
     }
     imageModel.callbacksOnFirstImage.clear();
+    qualityMonitorModel.stopNetworkMonitor();
+    qualityMonitorModel.resetSessionTraffic();
     shortcutModel.clear();
     await imageModel.update(null);
     cursorModel.clear();

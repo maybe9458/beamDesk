@@ -3,6 +3,7 @@
 package ffi
 
 import android.content.Context
+import android.view.Surface
 import java.nio.ByteBuffer
 
 import com.carriez.flutter_hbb.RdClipboardManager
@@ -31,4 +32,8 @@ object FFI {
     external fun isServiceClipboardEnabled(): Boolean
     external fun setDocumentLogsEnabled(enabled: Boolean)
     external fun setInputServiceOpen(open: Boolean)
+    external fun setVideoTextureBridge(bridge: Any)
+    external fun registerAndroidRgbaSurface(handle: Long, surface: Surface)
+    external fun unregisterAndroidRgbaSurface(handle: Long)
+    external fun setNetworkType(networkType: Int)
 }

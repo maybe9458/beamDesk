@@ -475,6 +475,8 @@ pub struct Connection {
     last_screen_lock_state: Option<back_notification::ScreenLockState>,
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     screen_lock_check_tick: u8,
+    #[cfg(target_os = "android")]
+    last_network_type: Option<back_notification::NetworkType>,
     annotation_store: crate::annotation::AnnotationStore,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     annotation_wb_registered: bool,
@@ -685,6 +687,8 @@ impl Connection {
             last_screen_lock_state: None,
             #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
             screen_lock_check_tick: 0,
+            #[cfg(target_os = "android")]
+            last_network_type: None,
             annotation_store: Default::default(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             annotation_wb_registered: false,
@@ -1265,6 +1269,8 @@ impl Connection {
                             conn.sync_screen_lock_state(false).await;
                         }
                     }
+                    #[cfg(target_os = "android")]
+                    conn.sync_network_type(false);
                 }
                 _ = test_delay_timer.tick() => {
                     if last_recv_time.elapsed() >= SEC30 {
@@ -2341,6 +2347,8 @@ impl Connection {
             }
             #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
             self.sync_screen_lock_state(true).await;
+            #[cfg(target_os = "android")]
+            self.sync_network_type(true);
         }
         true
     }
@@ -2620,6 +2628,37 @@ impl Connection {
             self.last_screen_lock_state = Some(state);
             if let Some(tx) = self.inner.tx.as_ref() {
                 Self::send_screen_lock_state(tx, state);
+            }
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn send_network_type(s: &Sender, network_type: back_notification::NetworkType) {
+        let mut misc = Misc::new();
+        let mut back_notification = BackNotification::new();
+        back_notification.set_network_type(network_type);
+        misc.set_back_notification(back_notification);
+        let mut msg_out = Message::new();
+        msg_out.set_misc(misc);
+        s.send((Instant::now(), Arc::new(msg_out))).ok();
+    }
+
+    #[cfg(target_os = "android")]
+    fn sync_network_type(&mut self, force: bool) {
+        if !self.is_authed_remote_conn() {
+            return;
+        }
+        let network_type = match scrap::android::ffi::get_network_type() {
+            1 => back_notification::NetworkType::NetworkWifi,
+            2 => back_notification::NetworkType::NetworkCellular,
+            3 => back_notification::NetworkType::Network4G,
+            4 => back_notification::NetworkType::Network5G,
+            _ => back_notification::NetworkType::NetworkUnknown,
+        };
+        if force || self.last_network_type != Some(network_type) {
+            self.last_network_type = Some(network_type);
+            if let Some(tx) = self.inner.tx.as_ref() {
+                Self::send_network_type(tx, network_type);
             }
         }
     }

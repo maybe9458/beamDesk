@@ -319,7 +319,7 @@ class AnnotationSessionController {
     if (holdCommitGrace) {
       _commitGraceTimer?.cancel();
       recentlyCommitted.value = shape;
-      _commitGraceTimer = Timer(const Duration(milliseconds: 160), () {
+      _commitGraceTimer = Timer(const Duration(milliseconds: 260), () {
         recentlyCommitted.value = null;
       });
     }
@@ -967,20 +967,22 @@ class _AnnotationCanvasOverlayState extends State<AnnotationCanvasOverlay> {
 
   void _cancelText() {
     _textController.clear();
-    _textFocusNode.unfocus();
     widget.controller.clearPendingText();
+    _textFocusNode.unfocus();
+    widget.onTextInputFocusChanged?.call();
   }
 
   void _submitText() {
     final text = _textController.text;
     _textController.clear();
-    _textFocusNode.unfocus();
     widget.controller.submitPendingText(
       text,
       _sendJson,
       authorLabel: _controllerLabel,
       holdCommitGrace: _peerUsesDesktopWhiteboard,
     );
+    _textFocusNode.unfocus();
+    widget.onTextInputFocusChanged?.call();
   }
 
   void _onPanStart(DragStartDetails details) {
@@ -1083,44 +1085,52 @@ class _AnnotationCanvasOverlayState extends State<AnnotationCanvasOverlay> {
       final intercepting = widget.controller.isInterceptingInput;
       final tool = widget.controller.tool.value;
 
-      return Positioned.fill(
-        child: Stack(
-          children: [
-            if (shapesToPaint.isNotEmpty)
-              Positioned.fill(
-                child: IgnorePointer(
-                  child: CustomPaint(
-                    painter: AnnotationCanvasPainter(
-                      shapes: shapesToPaint,
-                      imageOrigin: _resolveImageOrigin(canvasModel),
-                      scale: canvasModel.scale,
-                      displayWidth: canvasModel.getDisplayWidth().toDouble(),
-                      displayHeight: canvasModel.getDisplayHeight().toDouble(),
-                      currentDisplay: pi.currentDisplay,
-                      displays: pi.displays,
-                      allDisplaysRect: widget.ffi.ffiModel.displaysRect(),
-                    ),
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          if (shapesToPaint.isNotEmpty)
+            Positioned.fill(
+              key: const ValueKey('annotation-paint-layer'),
+              child: IgnorePointer(
+                child: CustomPaint(
+                  painter: AnnotationCanvasPainter(
+                    shapes: shapesToPaint,
+                    imageOrigin: _resolveImageOrigin(canvasModel),
+                    scale: canvasModel.scale,
+                    displayWidth: canvasModel.getDisplayWidth().toDouble(),
+                    displayHeight: canvasModel.getDisplayHeight().toDouble(),
+                    currentDisplay: pi.currentDisplay,
+                    displays: pi.displays,
+                    allDisplaysRect: widget.ffi.ffiModel.displaysRect(),
                   ),
                 ),
               ),
-            if (intercepting)
-              Positioned.fill(
-                child: MouseRegion(
-                  cursor: tool == AnnotationTool.text
-                      ? SystemMouseCursors.text
-                      : SystemMouseCursors.precise,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onPanStart: _onPanStart,
-                    onPanUpdate: _onPanUpdate,
-                    onPanEnd: _onPanEnd,
-                    onTapUp: _onTapUp,
-                    child: const SizedBox.expand(),
-                  ),
+            ),
+          if (intercepting)
+            Positioned.fill(
+              key: const ValueKey('annotation-input-layer'),
+              child: MouseRegion(
+                cursor: tool == AnnotationTool.text
+                    ? SystemMouseCursors.text
+                    : SystemMouseCursors.precise,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onPanStart: tool == AnnotationTool.text ? null : _onPanStart,
+                  onPanUpdate:
+                      tool == AnnotationTool.text ? null : _onPanUpdate,
+                  onPanEnd: tool == AnnotationTool.text ? null : _onPanEnd,
+                  onPanCancel: tool == AnnotationTool.text
+                      ? null
+                      : () => widget.controller.draft.value = null,
+                  onTapUp: tool == AnnotationTool.text ? _onTapUp : null,
+                  child: const SizedBox.expand(),
                 ),
               ),
-            if (isActive && textPos != null)
-              LayoutBuilder(
+            ),
+          if (isActive && textPos != null)
+            Positioned.fill(
+              key: const ValueKey('annotation-text-input-layer'),
+              child: LayoutBuilder(
                 builder: (context, constraints) {
                   const boxW = 220.0;
                   final left = textPos.dx
@@ -1210,9 +1220,11 @@ class _AnnotationCanvasOverlayState extends State<AnnotationCanvasOverlay> {
                   );
                 },
               ),
-            if (isActive)
-              Positioned(
-                top: widget.isMobileLayout ? 8 : 10,
+            ),
+          if (isActive)
+            Positioned(
+              key: const ValueKey('annotation-toolbar-layer'),
+              top: widget.isMobileLayout ? 8 : 10,
                 left: 0,
                 right: 0,
                 child: SafeArea(
@@ -1229,8 +1241,7 @@ class _AnnotationCanvasOverlayState extends State<AnnotationCanvasOverlay> {
                   ),
                 ),
               ),
-          ],
-        ),
+        ],
       );
     });
   }

@@ -66,7 +66,7 @@ use std::{
     num::NonZeroI64,
     path::PathBuf,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         Arc, RwLock,
     },
 };
@@ -94,6 +94,7 @@ pub struct Remote<T: InvokeUiSession> {
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     client_conn_id: i32, // used for file clipboard
     data_count: Arc<AtomicUsize>,
+    total_bytes: Arc<AtomicU64>,
     video_format: CodecFormat,
     elevation_requested: bool,
     peer_info: ParsedPeerInfo,
@@ -146,6 +147,7 @@ impl<T: InvokeUiSession> Remote<T> {
             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
             client_conn_id: 0,
             data_count: Arc::new(AtomicUsize::new(0)),
+            total_bytes: Arc::new(AtomicU64::new(0)),
             video_format: CodecFormat::Unknown,
             stop_voice_call_sender: None,
             voice_call_request_timestamp: None,
@@ -367,6 +369,8 @@ impl<T: InvokeUiSession> Remote<T> {
                                             self.handler.update_received(true);
                                         }
                                         self.data_count.fetch_add(bytes.len(), Ordering::Relaxed);
+                                        self.total_bytes
+                                            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
                                         if !self.handle_msg_from_peer(bytes, &mut peer).await {
                                             break
                                         }
@@ -477,9 +481,11 @@ impl<T: InvokeUiSession> Remote<T> {
                                 continue;
                             }
                             fps_instant = Instant::now();
-                            let mut speed = self.data_count.swap(0, Ordering::Relaxed);
-                            speed = speed * 1000 / elapsed as usize;
-                            let speed = format!("{:.2}kB/s", speed as f32 / 1024 as f32);
+                            let bytes_in_window = self.data_count.swap(0, Ordering::Relaxed);
+                            let speed_bps = (bytes_in_window as u64).saturating_mul(1000)
+                                / (elapsed as u64).max(1);
+                            let total_bytes = self.total_bytes.load(Ordering::Relaxed);
+                            let speed = format!("{:.2}kB/s", speed_bps as f32 / 1024 as f32);
 
                             let fps = self.video_threads.iter().map(|(k, v)| {
                                 // Correcting the inaccuracy of status_timer
@@ -503,6 +509,8 @@ impl<T: InvokeUiSession> Remote<T> {
                             };
                             self.handler.update_quality_status(QualityStatus {
                                 speed: Some(speed),
+                                speed_bps: Some(speed_bps),
+                                total_bytes: Some(total_bytes),
                                 fps,
                                 chroma,
                                 codec_format,
@@ -2940,6 +2948,18 @@ impl<T: InvokeUiSession> Remote<T> {
                 };
                 self.handler.update_screen_lock_state(locked);
             }
+            Some(back_notification::Union::NetworkType(nt)) => {
+                let network = match nt
+                    .enum_value_or(back_notification::NetworkType::NetworkUnknown)
+                {
+                    back_notification::NetworkType::NetworkWifi => "wifi",
+                    back_notification::NetworkType::NetworkCellular => "cellular",
+                    back_notification::NetworkType::Network4G => "4g",
+                    back_notification::NetworkType::Network5G => "5g",
+                    back_notification::NetworkType::NetworkUnknown => "unknown",
+                };
+                self.handler.update_peer_network_type(network);
+            }
             _ => {}
         }
         true
@@ -3214,7 +3234,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 if pixelbuffer {
                     handler.on_rgba(display, data);
                 } else {
-                    #[cfg(all(feature = "vram", feature = "flutter"))]
+                    #[cfg(all(any(feature = "vram", target_os = "macos", target_os = "android"), feature = "flutter"))]
                     handler.on_texture(display, _texture);
                 }
             },

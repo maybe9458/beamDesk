@@ -75,6 +75,11 @@ lazy_static::lazy_static! {
     pub static ref TEXTURE_GPU_RENDERER_PLUGIN: Result<Library, LibError> = load_plugin_in_app_path("flutter_gpu_texture_renderer_plugin.dll");
 }
 
+#[cfg(target_os = "macos")]
+lazy_static::lazy_static! {
+    pub static ref TEXTURE_GPU_RENDERER_PLUGIN: Result<Library, LibError> = Library::open_self();
+}
+
 // Move this function into `src/platform/windows.rs` if there're more calls to load plugins.
 // Load dll with full path.
 #[cfg(target_os = "windows")]
@@ -246,7 +251,7 @@ struct SessionHandler {
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum RenderType {
     PixelBuffer,
-    #[cfg(feature = "vram")]
+    #[cfg(any(feature = "vram", target_os = "macos", target_os = "android"))]
     Texture,
 }
 
@@ -289,7 +294,7 @@ pub type FlutterRgbaRendererPluginOnRgba = unsafe extern "C" fn(
     dst_rgba_stride: c_int,
 );
 
-#[cfg(feature = "vram")]
+#[cfg(any(feature = "vram", target_os = "macos"))]
 pub type FlutterGpuTextureRendererPluginCApiSetTexture =
     unsafe extern "C" fn(output: *mut c_void, texture: *mut c_void);
 
@@ -302,7 +307,7 @@ struct DisplaySessionInfo {
     // TextureRgba pointer in flutter native.
     texture_rgba_ptr: TextureRgbaPtr,
     size: (usize, usize),
-    #[cfg(feature = "vram")]
+    #[cfg(any(feature = "vram", target_os = "macos", target_os = "android"))]
     gpu_output_ptr: usize,
     notify_render_type: Option<RenderType>,
 }
@@ -314,8 +319,12 @@ struct VideoRenderer {
     map_display_sessions: Arc<RwLock<HashMap<usize, DisplaySessionInfo>>>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     on_rgba_func: Option<Symbol<'static, FlutterRgbaRendererPluginOnRgba>>,
-    #[cfg(feature = "vram")]
+    #[cfg(any(feature = "vram", target_os = "macos"))]
     on_texture_func: Option<Symbol<'static, FlutterGpuTextureRendererPluginCApiSetTexture>>,
+    #[cfg(any(target_os = "macos", target_os = "android"))]
+    pending_gpu_refresh: Arc<AtomicBool>,
+    #[cfg(target_os = "android")]
+    pending_rgba_refresh: Arc<AtomicBool>,
 }
 
 impl Default for VideoRenderer {
@@ -339,25 +348,29 @@ impl Default for VideoRenderer {
                 None
             }
         };
-        #[cfg(feature = "vram")]
-        let on_texture_func = match &*TEXTURE_GPU_RENDERER_PLUGIN {
-            Ok(lib) => {
-                let find_sym_res = unsafe {
-                    lib.symbol::<FlutterGpuTextureRendererPluginCApiSetTexture>(
-                        "FlutterGpuTextureRendererPluginCApiSetTexture",
-                    )
-                };
-                match find_sym_res {
-                    Ok(sym) => Some(sym),
-                    Err(e) => {
-                        log::error!("Failed to find symbol FlutterGpuTextureRendererPluginCApiSetTexture, {e}");
-                        None
+        #[cfg(any(feature = "vram", target_os = "macos"))]
+        let on_texture_func = {
+            #[cfg(target_os = "macos")]
+            const SET_TEXTURE_SYM: &str = "BeamDeskMacosGpuTextureSetPixelBuffer";
+            #[cfg(not(target_os = "macos"))]
+            const SET_TEXTURE_SYM: &str = "FlutterGpuTextureRendererPluginCApiSetTexture";
+            match &*TEXTURE_GPU_RENDERER_PLUGIN {
+                Ok(lib) => {
+                    let find_sym_res = unsafe {
+                        lib.symbol::<FlutterGpuTextureRendererPluginCApiSetTexture>(SET_TEXTURE_SYM)
+                    };
+                    match find_sym_res {
+                        Ok(sym) => Some(sym),
+                        Err(e) => {
+                            log::error!("Failed to find symbol {SET_TEXTURE_SYM}, {e}");
+                            None
+                        }
                     }
                 }
-            }
-            Err(e) => {
-                log::error!("Failed to load texture gpu renderer plugin, {e}");
-                None
+                Err(e) => {
+                    log::error!("Failed to load texture gpu renderer plugin, {e}");
+                    None
+                }
             }
         };
 
@@ -366,8 +379,12 @@ impl Default for VideoRenderer {
             is_support_multi_ui_session: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             on_rgba_func,
-            #[cfg(feature = "vram")]
+            #[cfg(any(feature = "vram", target_os = "macos"))]
             on_texture_func,
+            #[cfg(any(target_os = "macos", target_os = "android"))]
+            pending_gpu_refresh: Arc::new(AtomicBool::new(false)),
+            #[cfg(target_os = "android")]
+            pending_rgba_refresh: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -385,7 +402,7 @@ impl VideoRenderer {
                 DisplaySessionInfo {
                     texture_rgba_ptr: usize::default(),
                     size: (width, height),
-                    #[cfg(feature = "vram")]
+                    #[cfg(any(feature = "vram", target_os = "macos", target_os = "android"))]
                     gpu_output_ptr: usize::default(),
                     notify_render_type: None,
                 },
@@ -393,19 +410,20 @@ impl VideoRenderer {
         }
     }
 
-    fn register_pixelbuffer_texture(&self, display: usize, ptr: usize) {
+    fn register_pixelbuffer_texture(&self, display: usize, ptr: usize) -> bool {
         let mut sessions_lock = self.map_display_sessions.write().unwrap();
         if ptr == 0 {
             if let Some(info) = sessions_lock.get_mut(&display) {
                 if info.texture_rgba_ptr != usize::default() {
                     info.texture_rgba_ptr = usize::default();
                 }
-                #[cfg(feature = "vram")]
+                #[cfg(any(feature = "vram", target_os = "macos", target_os = "android"))]
                 if info.gpu_output_ptr != usize::default() {
-                    return;
+                    return false;
                 }
             }
             sessions_lock.remove(&display);
+            false
         } else {
             if let Some(info) = sessions_lock.get_mut(&display) {
                 if info.texture_rgba_ptr != usize::default()
@@ -426,18 +444,28 @@ impl VideoRenderer {
                         DisplaySessionInfo {
                             texture_rgba_ptr: ptr as _,
                             size: (0, 0),
-                            #[cfg(feature = "vram")]
+                            #[cfg(any(feature = "vram", target_os = "macos", target_os = "android"))]
                             gpu_output_ptr: usize::default(),
                             notify_render_type: None,
                         },
                     );
                 }
             }
+            #[cfg(target_os = "android")]
+            {
+                self.pending_rgba_refresh.swap(false, Ordering::Relaxed)
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                false
+            }
         }
     }
 
-    #[cfg(feature = "vram")]
-    pub fn register_gpu_output(&self, display: usize, ptr: usize) {
+    #[cfg(any(feature = "vram", target_os = "macos", target_os = "android"))]
+    pub fn register_gpu_output(&self, display: usize, ptr: usize) -> bool {
+        #[cfg(target_os = "android")]
+        scrap::android_surface::set_active_surface_handle(ptr);
         let mut sessions_lock = self.map_display_sessions.write().unwrap();
         if ptr == 0 {
             if let Some(info) = sessions_lock.get_mut(&display) {
@@ -445,10 +473,11 @@ impl VideoRenderer {
                     info.gpu_output_ptr = usize::default();
                 }
                 if info.texture_rgba_ptr != usize::default() {
-                    return;
+                    return false;
                 }
             }
             sessions_lock.remove(&display);
+            false
         } else {
             if let Some(info) = sessions_lock.get_mut(&display) {
                 if info.gpu_output_ptr != usize::default() && info.gpu_output_ptr != ptr {
@@ -473,10 +502,18 @@ impl VideoRenderer {
                     );
                 }
             }
+            #[cfg(any(target_os = "macos", target_os = "android"))]
+            {
+                self.pending_gpu_refresh.swap(false, Ordering::Relaxed)
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "android")))]
+            {
+                false
+            }
         }
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     pub fn on_rgba(&self, display: usize, rgba: &scrap::ImageRgb) -> bool {
         let mut write_lock = self.map_display_sessions.write().unwrap();
         let opt_info = if !self.is_support_multi_ui_session {
@@ -485,9 +522,13 @@ impl VideoRenderer {
             write_lock.get_mut(&display)
         };
         let Some(info) = opt_info else {
+            #[cfg(target_os = "android")]
+            self.pending_rgba_refresh.store(true, Ordering::Relaxed);
             return false;
         };
         if info.texture_rgba_ptr == usize::default() {
+            #[cfg(target_os = "android")]
+            self.pending_rgba_refresh.store(true, Ordering::Relaxed);
             return false;
         }
 
@@ -505,6 +546,7 @@ impl VideoRenderer {
                 return false;
             }
         }
+        #[cfg(not(target_os = "android"))]
         if let Some(func) = &self.on_rgba_func {
             unsafe {
                 func(
@@ -517,6 +559,23 @@ impl VideoRenderer {
                 )
             };
         }
+        #[cfg(target_os = "android")]
+        {
+            let src_stride = if rgba.h > 0 {
+                rgba.raw.len() / rgba.h
+            } else {
+                0
+            };
+            if !scrap::android::ffi::render_rgba_to_surface(
+                info.texture_rgba_ptr,
+                &rgba.raw,
+                rgba.w,
+                rgba.h,
+                src_stride,
+            ) {
+                return false;
+            }
+        }
         if info.notify_render_type != Some(RenderType::PixelBuffer) {
             info.notify_render_type = Some(RenderType::PixelBuffer);
             true
@@ -525,8 +584,8 @@ impl VideoRenderer {
         }
     }
 
-    #[cfg(feature = "vram")]
-    pub fn on_texture(&self, display: usize, texture: *mut c_void) -> bool {
+    #[cfg(any(feature = "vram", target_os = "macos", target_os = "android"))]
+    pub fn on_texture(&self, display: usize, _texture: *mut c_void) -> bool {
         let mut write_lock = self.map_display_sessions.write().unwrap();
         let opt_info = if !self.is_support_multi_ui_session {
             write_lock.values_mut().next()
@@ -534,13 +593,18 @@ impl VideoRenderer {
             write_lock.get_mut(&display)
         };
         let Some(info) = opt_info else {
+            #[cfg(any(target_os = "macos", target_os = "android"))]
+            self.pending_gpu_refresh.store(true, Ordering::Relaxed);
             return false;
         };
         if info.gpu_output_ptr == usize::default() {
+            #[cfg(any(target_os = "macos", target_os = "android"))]
+            self.pending_gpu_refresh.store(true, Ordering::Relaxed);
             return false;
         }
+        #[cfg(any(feature = "vram", target_os = "macos"))]
         if let Some(func) = &self.on_texture_func {
-            unsafe { func(info.gpu_output_ptr as _, texture) };
+            unsafe { func(info.gpu_output_ptr as _, _texture) };
         }
         if info.notify_render_type != Some(RenderType::Texture) {
             info.notify_render_type = Some(RenderType::Texture);
@@ -750,6 +814,14 @@ impl InvokeUiSession for FlutterHandler {
             &[
                 ("speed", &status.speed.map_or(NULL, |it| it)),
                 (
+                    "speed_bps",
+                    &status.speed_bps.map_or(NULL, |it| it.to_string()),
+                ),
+                (
+                    "total_bytes",
+                    &status.total_bytes.map_or(NULL, |it| it.to_string()),
+                ),
+                (
                     "fps",
                     &serde_json::ser::to_string(&status.fps).unwrap_or(NULL.to_owned()),
                 ),
@@ -904,7 +976,7 @@ impl InvokeUiSession for FlutterHandler {
     fn adapt_size(&self) {}
 
     #[inline]
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) {
         let use_texture_render = self.use_texture_render.load(Ordering::Relaxed);
         self.on_rgba_flutter_texture_render(use_texture_render, display, rgba);
@@ -914,13 +986,13 @@ impl InvokeUiSession for FlutterHandler {
     }
 
     #[inline]
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "ios")]
     fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) {
         self.on_rgba_soft_render(display, rgba);
     }
 
     #[inline]
-    #[cfg(feature = "vram")]
+    #[cfg(any(feature = "vram", target_os = "macos", target_os = "android"))]
     fn on_texture(&self, display: usize, texture: *mut c_void) {
         if !self.use_texture_render.load(Ordering::Relaxed) {
             return;
@@ -1117,6 +1189,10 @@ impl InvokeUiSession for FlutterHandler {
         self.push_event("update_screen_lock_state", &[("state", value)], &[]);
     }
 
+    fn update_peer_network_type(&self, network: &str) {
+        self.push_event("update_peer_network_type", &[("type", network)], &[]);
+    }
+
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn clipboard(&self, content: String) {
         self.push_event("clipboard", &[("content", &content)], &[]);
@@ -1306,7 +1382,7 @@ impl FlutterHandler {
     }
 
     #[inline]
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     fn on_rgba_flutter_texture_render(
         &self,
         use_texture_render: bool,
@@ -1866,14 +1942,26 @@ pub fn session_set_size(session_id: SessionID, display: usize, width: usize, hei
 #[inline]
 pub fn session_register_pixelbuffer_texture(session_id: SessionID, display: usize, ptr: usize) {
     for s in sessions::get_sessions() {
-        if let Some(h) = s
-            .ui_handler
-            .session_handlers
-            .read()
-            .unwrap()
-            .get(&session_id)
-        {
-            h.renderer.register_pixelbuffer_texture(display, ptr);
+        let registered = {
+            if let Some(h) = s
+                .ui_handler
+                .session_handlers
+                .read()
+                .unwrap()
+                .get(&session_id)
+            {
+                Some(h.renderer.register_pixelbuffer_texture(display, ptr))
+            } else {
+                None
+            }
+        };
+        if let Some(needs_refresh) = registered {
+            #[cfg(target_os = "android")]
+            if needs_refresh {
+                s.refresh_video(display as _);
+            }
+            #[cfg(not(target_os = "android"))]
+            let _ = needs_refresh;
             break;
         }
     }
@@ -1881,25 +1969,71 @@ pub fn session_register_pixelbuffer_texture(session_id: SessionID, display: usiz
 
 #[inline]
 pub fn session_register_gpu_texture(_session_id: SessionID, _display: usize, _output_ptr: usize) {
-    #[cfg(feature = "vram")]
+    #[cfg(any(feature = "vram", target_os = "macos", target_os = "android"))]
     for s in sessions::get_sessions() {
-        if let Some(h) = s
-            .ui_handler
-            .session_handlers
-            .read()
-            .unwrap()
-            .get(&_session_id)
-        {
-            h.renderer.register_gpu_output(_display, _output_ptr);
+        let registered = {
+            if let Some(h) = s
+                .ui_handler
+                .session_handlers
+                .read()
+                .unwrap()
+                .get(&_session_id)
+            {
+                Some(h.renderer.register_gpu_output(_display, _output_ptr))
+            } else {
+                None
+            }
+        };
+        if let Some(needs_refresh) = registered {
+            #[cfg(any(target_os = "macos", target_os = "android"))]
+            if needs_refresh {
+                s.refresh_video(_display as _);
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "android")))]
+            let _ = needs_refresh;
             break;
         }
     }
 }
 
 #[inline]
-#[cfg(not(feature = "vram"))]
+#[cfg(not(any(feature = "vram", target_os = "macos", target_os = "android")))]
 pub fn get_adapter_luid() -> Option<i64> {
     None
+}
+
+#[cfg(all(target_os = "android", not(feature = "vram")))]
+pub fn get_adapter_luid() -> Option<i64> {
+    if !crate::ui_interface::use_texture_render() {
+        return None;
+    }
+    if scrap::android::ffi::has_video_texture_bridge() {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+#[cfg(all(target_os = "macos", not(feature = "vram")))]
+pub fn get_adapter_luid() -> Option<i64> {
+    if !crate::ui_interface::use_texture_render() {
+        return None;
+    }
+    match &*TEXTURE_GPU_RENDERER_PLUGIN {
+        Ok(lib) => {
+            let sym = unsafe {
+                lib.symbol::<FlutterGpuTextureRendererPluginCApiSetTexture>(
+                    "BeamDeskMacosGpuTextureSetPixelBuffer",
+                )
+            };
+            if sym.is_ok() {
+                Some(1)
+            } else {
+                None
+            }
+        }
+        Err(_) => None,
+    }
 }
 
 #[cfg(feature = "vram")]

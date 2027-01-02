@@ -1,5 +1,6 @@
 import Cocoa
 import AVFoundation
+import CoreVideo
 import FlutterMacOS
 import desktop_multi_window
 // import bitsdojo_window_macos
@@ -66,6 +67,7 @@ class MainFlutterWindow: NSWindow {
         let registrar = flutterViewController.registrar(forPlugin: "RustDeskPlugin")
         setMethodHandler(registrar: registrar)
         RemoteDropSenderController.shared.attach(registrar: registrar)
+        MacosGpuTexturePlugin.register(with: flutterViewController.registrar(forPlugin: "MacosGpuTexturePlugin"))
 
         RegisterGeneratedPlugins(registry: flutterViewController)
 
@@ -88,6 +90,7 @@ class MainFlutterWindow: NSWindow {
             WakelockPlusMacosPlugin.register(with: controller.registrar(forPlugin: "WakelockPlusMacosPlugin"))
             WindowSizePlugin.register(with: controller.registrar(forPlugin: "WindowSizePlugin"))
             TextureRgbaRendererPlugin.register(with: controller.registrar(forPlugin: "TextureRgbaRendererPlugin"))
+            MacosGpuTexturePlugin.register(with: controller.registrar(forPlugin: "MacosGpuTexturePlugin"))
         }
 
         super.awakeFromNib()
@@ -804,4 +807,177 @@ private final class RemoteDropSenderController {
             }
         }
     }
+}
+
+private final class MacosGpuTextureEntry: NSObject, FlutterTexture {
+    private let lock = NSLock()
+    private var latestBuffer: CVPixelBuffer?
+    private weak var registry: FlutterTextureRegistry?
+    private var textureId: Int64 = -1
+
+    init(registry: FlutterTextureRegistry) {
+        self.registry = registry
+        super.init()
+    }
+
+    func setTextureId(_ id: Int64) {
+        lock.lock()
+        textureId = id
+        lock.unlock()
+    }
+
+    func update(pixelBuffer: CVPixelBuffer) {
+        lock.lock()
+        latestBuffer = pixelBuffer
+        let tid = textureId
+        let reg = registry
+        lock.unlock()
+        if tid >= 0 {
+            reg?.textureFrameAvailable(tid)
+        }
+    }
+
+    func clear() {
+        lock.lock()
+        latestBuffer = nil
+        registry = nil
+        textureId = -1
+        lock.unlock()
+    }
+
+    func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
+        lock.lock()
+        let buffer = latestBuffer
+        lock.unlock()
+        guard let pixelBuffer = buffer else {
+            return nil
+        }
+        return Unmanaged.passRetained(pixelBuffer)
+    }
+}
+
+private final class MacosGpuTextureStore {
+    static let shared = MacosGpuTextureStore()
+
+    private let lock = NSLock()
+    private var nextHandle: UInt = 1
+    private var entries: [UInt: MacosGpuTextureEntry] = [:]
+
+    private init() {}
+
+    func insert(_ entry: MacosGpuTextureEntry) -> UInt {
+        lock.lock()
+        defer { lock.unlock() }
+        var handle = nextHandle
+        if handle == 0 {
+            handle = 1
+        }
+        nextHandle = handle &+ 1
+        if nextHandle == 0 {
+            nextHandle = 1
+        }
+        entries[handle] = entry
+        return handle
+    }
+
+    func lookup(_ handle: UInt) -> MacosGpuTextureEntry? {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries[handle]
+    }
+
+    func remove(_ handle: UInt) {
+        lock.lock()
+        entries.removeValue(forKey: handle)
+        lock.unlock()
+    }
+}
+
+private final class MacosGpuTexturePlugin: NSObject, FlutterPlugin {
+    private static let keepSetPixelBufferSymbol:
+        @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> Void =
+        BeamDeskMacosGpuTextureSetPixelBuffer
+
+    private let textures: FlutterTextureRegistry
+    private var localEntries: [Int64: (handle: UInt, entry: MacosGpuTextureEntry)] = [:]
+
+    init(textures: FlutterTextureRegistry) {
+        self.textures = textures
+        super.init()
+    }
+
+    deinit {
+        for (textureId, item) in localEntries {
+            MacosGpuTextureStore.shared.remove(item.handle)
+            item.entry.clear()
+            textures.unregisterTexture(textureId)
+        }
+        localEntries.removeAll()
+    }
+
+    static func register(with registrar: FlutterPluginRegistrar) {
+        _ = Self.keepSetPixelBufferSymbol
+        let channel = FlutterMethodChannel(
+            name: "beamdesk/macos_gpu_texture",
+            binaryMessenger: registrar.messenger
+        )
+        let instance = MacosGpuTexturePlugin(textures: registrar.textures)
+        registrar.addMethodCallDelegate(instance, channel: channel)
+    }
+
+    func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+        switch call.method {
+        case "registerTexture":
+            let entry = MacosGpuTextureEntry(registry: textures)
+            let textureId = textures.register(entry)
+            if textureId <= 0 {
+                result(nil)
+                return
+            }
+            entry.setTextureId(textureId)
+            let handle = MacosGpuTextureStore.shared.insert(entry)
+            localEntries[textureId] = (handle, entry)
+            result(textureId)
+
+        case "output":
+            guard let args = call.arguments as? [String: Any],
+                  let idNum = args["id"] as? NSNumber,
+                  let item = localEntries[idNum.int64Value] else {
+                result(nil)
+                return
+            }
+            result(Int(item.handle))
+
+        case "unregisterTexture":
+            if let args = call.arguments as? [String: Any],
+               let idNum = args["id"] as? NSNumber {
+                let textureId = idNum.int64Value
+                if let item = localEntries.removeValue(forKey: textureId) {
+                    MacosGpuTextureStore.shared.remove(item.handle)
+                    item.entry.clear()
+                    textures.unregisterTexture(textureId)
+                }
+            }
+            result(nil)
+
+        default:
+            result(FlutterMethodNotImplemented)
+        }
+    }
+}
+
+@_cdecl("BeamDeskMacosGpuTextureSetPixelBuffer")
+public func BeamDeskMacosGpuTextureSetPixelBuffer(
+    _ output: UnsafeMutableRawPointer?,
+    _ pixelBuffer: UnsafeMutableRawPointer?
+) {
+    guard let output = output, let pixelBuffer = pixelBuffer else {
+        return
+    }
+    let handle = UInt(bitPattern: output)
+    guard let entry = MacosGpuTextureStore.shared.lookup(handle) else {
+        return
+    }
+    let buffer = Unmanaged<CVPixelBuffer>.fromOpaque(pixelBuffer).takeUnretainedValue()
+    entry.update(pixelBuffer: buffer)
 }

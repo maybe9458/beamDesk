@@ -1059,20 +1059,22 @@ class _RemotePageState extends State<RemotePage>
     );
     if (!isWeb && _ffi.connType == ConnType.defaultConn) {
       paints.add(
-        AnnotationCanvasOverlay(
-          peerId: widget.id,
-          ffi: _ffi,
-          controller: AnnotationSessionState.find(widget.id),
-          onTextInputFocusChanged: () {
-            if (isMacOS) {
-              _syncMacOSKeyboardGrab();
-            } else if (AnnotationSessionState.find(widget.id)
-                    .pendingTextScreenPos
-                    .value !=
-                null) {
-              _rawKeyFocusNode.unfocus();
-            }
-          },
+        Positioned.fill(
+          child: AnnotationCanvasOverlay(
+            peerId: widget.id,
+            ffi: _ffi,
+            controller: AnnotationSessionState.find(widget.id),
+            onTextInputFocusChanged: () {
+              if (isMacOS) {
+                _syncMacOSKeyboardGrab();
+              } else if (AnnotationSessionState.find(widget.id)
+                      .pendingTextScreenPos
+                      .value !=
+                  null) {
+                _rawKeyFocusNode.unfocus();
+              }
+            },
+          ),
         ),
       );
     }
@@ -1382,11 +1384,13 @@ class _ImagePaintState extends State<ImagePaint> {
           width: displays[i].width * sizeScale,
           height: displays[i].height * sizeScale,
           child: _trackCursorDisplay(
-            Obx(() => Texture(
-                  textureId: textureId.value,
-                  filterQuality:
-                      isViewOriginal ? FilterQuality.none : FilterQuality.low,
-                )),
+            RepaintBoundary(
+              child: Obx(() => Texture(
+                    textureId: textureId.value,
+                    filterQuality:
+                        isViewOriginal ? FilterQuality.none : FilterQuality.low,
+                  )),
+            ),
             displays[i],
           ),
         ));

@@ -3,11 +3,11 @@ import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter_gpu_texture_renderer/flutter_gpu_texture_renderer.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/generated_bridge.dart'
     if (dart.library.html) 'package:flutter_hbb/web/bridge.dart';
+import 'package:flutter_hbb/models/desktop_render_texture.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/image.dart' as img;
@@ -75,7 +75,7 @@ class _WallTileSession extends ChangeNotifier {
   bool _disposed = false;
 
   final _textureRenderer = TextureRgbaRenderer();
-  final _gpuTextureRenderer = FlutterGpuTextureRenderer();
+  final _gpuTextureRenderer = DesktopGpuTextureRenderer();
   final bool _hasGpuTexture = !isWeb && bind.mainHasGpuTextureRender();
   final bool _useTextureRender = isDesktop && bind.mainGetUseTextureRender();
 

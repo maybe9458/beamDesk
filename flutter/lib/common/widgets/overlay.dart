@@ -585,34 +585,69 @@ class QualityMonitor extends StatelessWidget {
   Widget build(BuildContext context) => ChangeNotifierProvider.value(
       value: qualityMonitorModel,
       child: Consumer<QualityMonitorModel>(
-          builder: (context, qualityMonitorModel, child) => qualityMonitorModel
-                  .show
-              ? Container(
-                  constraints: BoxConstraints(maxWidth: 200),
-                  padding: const EdgeInsets.all(8),
-                  color: MyTheme.canvasColor.withAlpha(150),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _row("Speed", qualityMonitorModel.data.speed ?? '-'),
-                      _row("FPS", qualityMonitorModel.data.fps ?? '-'),
-                      // let delay be 0 if fps is 0
-                      _row(
-                          "Delay",
-                          "${qualityMonitorModel.data.delay == null ? '-' : (qualityMonitorModel.data.fps ?? "").replaceAll(' ', '').replaceAll('0', '').isEmpty ? 0 : qualityMonitorModel.data.delay}ms",
-                          rightColor: Colors.green),
-                      _row("Target Bitrate",
-                          "${qualityMonitorModel.data.targetBitrate ?? '-'}kb"),
-                      _row(
-                          "Codec", qualityMonitorModel.data.codecFormat ?? '-'),
-                      _row("Chroma", qualityMonitorModel.data.chroma ?? '-'),
-                      if (qualityMonitorModel.webrtcTransport != null)
-                        _row("Transport",
-                            qualityMonitorModel.webrtcTransport!),
-                    ],
+          builder: (context, qualityMonitorModel, child) {
+        final showPanel =
+            qualityMonitorModel.show || qualityMonitorModel.isAnyCellular;
+        if (!showPanel) return const SizedBox.shrink();
+        final cellularBadge = qualityMonitorModel.cellularBadgeLabel;
+        return Container(
+          constraints: const BoxConstraints(maxWidth: 220),
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: MyTheme.canvasColor.withAlpha(175),
+            borderRadius: BorderRadius.circular(8),
+            border: cellularBadge != null
+                ? Border.all(color: const Color(0xFFF59E0B), width: 1)
+                : null,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (cellularBadge != null)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 6),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF59E0B).withOpacity(0.22),
+                    borderRadius: BorderRadius.circular(4),
                   ),
-                )
-              : const SizedBox.shrink()));
+                  child: Text(
+                    '$cellularBadge  ${qualityMonitorModel.formattedSpeed} · ${qualityMonitorModel.formattedTotalTraffic}',
+                    style: const TextStyle(
+                      color: Color(0xFFFDE08A),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              _row("Speed", qualityMonitorModel.data.speed ?? '-'),
+              if (qualityMonitorModel.isAnyCellular ||
+                  qualityMonitorModel.data.totalBytes > 0)
+                _row("Traffic", qualityMonitorModel.formattedTotalTraffic,
+                    rightColor: qualityMonitorModel.isAnyCellular
+                        ? const Color(0xFFFBBF24)
+                        : null),
+              _row("FPS", qualityMonitorModel.data.fps ?? '-'),
+              // let delay be 0 if fps is 0
+              _row(
+                  "Delay",
+                  "${qualityMonitorModel.effectiveDelayMs ?? '-'}ms",
+                  rightColor: Colors.green),
+              _row("Target Bitrate",
+                  "${qualityMonitorModel.data.targetBitrate ?? '-'}kb"),
+              _row("Codec", qualityMonitorModel.data.codecFormat ?? '-'),
+              _row("Chroma", qualityMonitorModel.data.chroma ?? '-'),
+              if (qualityMonitorModel.webrtcTransport != null)
+                _row("Transport", qualityMonitorModel.webrtcTransport!),
+            ],
+          ),
+        );
+      }));
 }
 
 class BlockableOverlayState extends OverlayKeyState {

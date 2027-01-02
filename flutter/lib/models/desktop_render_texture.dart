@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_gpu_texture_renderer/flutter_gpu_texture_renderer.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -11,12 +12,17 @@ import './platform_model.dart';
 import 'package:texture_rgba_renderer/texture_rgba_renderer.dart'
     if (dart.library.html) 'package:flutter_hbb/web/texture_rgba_renderer.dart';
 
+const MethodChannel kAndroidVideoTextureChannel =
+    MethodChannel('beamdesk/android_video_texture');
+
 class _PixelbufferTexture {
   int _textureKey = -1;
   int _display = 0;
   SessionID? _sessionId;
   bool _destroying = false;
+  bool _disposed = false;
   int? _id;
+  int? _androidHandle;
 
   final textureRenderer = TextureRgbaRenderer();
 
@@ -24,14 +30,47 @@ class _PixelbufferTexture {
 
   create(int d, SessionID sessionId, FFI ffi) {
     _display = d;
-    _textureKey = bind.getNextTextureKey();
     _sessionId = sessionId;
+    if (isAndroid) {
+      kAndroidVideoTextureChannel
+          .invokeMapMethod<String, dynamic>('registerRgbaTexture')
+          .then((res) async {
+        final id = (res?['textureId'] as num?)?.toInt();
+        final handle = (res?['handle'] as num?)?.toInt();
+        if (id == null || handle == null) return;
+        if (_disposed) {
+          await kAndroidVideoTextureChannel
+              .invokeMethod<void>('unregisterRgbaTexture', {'id': id});
+          return;
+        }
+        _id = id;
+        _androidHandle = handle;
+        ffi.textureModel.setRgbaTextureId(display: d, id: id);
+        platformFFI.registerPixelbufferTexture(sessionId, display, handle);
+        debugPrint(
+            "create android rgba surface texture: peerId: ${ffi.id} display:$_display, textureId:$id, handle:$handle");
+      }, onError: (err) {
+        debugPrint("Failed to register android rgba texture:$err");
+      });
+      return;
+    }
 
+    _textureKey = bind.getNextTextureKey();
     textureRenderer.createTexture(_textureKey).then((id) async {
+      if (_disposed) {
+        if (id != -1) {
+          await textureRenderer.closeTexture(_textureKey);
+        }
+        return;
+      }
       _id = id;
       if (id != -1) {
         ffi.textureModel.setRgbaTextureId(display: d, id: id);
         final ptr = await textureRenderer.getTexturePtr(_textureKey);
+        if (_disposed) {
+          await textureRenderer.closeTexture(_textureKey);
+          return;
+        }
         platformFFI.registerPixelbufferTexture(sessionId, display, ptr);
         debugPrint(
             "create pixelbuffer texture: peerId: ${ffi.id} display:$_display, textureId:$id, texturePtr:$ptr");
@@ -40,6 +79,26 @@ class _PixelbufferTexture {
   }
 
   destroy(bool unregisterTexture, FFI ffi) async {
+    _disposed = true;
+    if (isAndroid) {
+      if (!_destroying && _id != null && _sessionId != null) {
+        _destroying = true;
+        final id = _id!;
+        final handle = _androidHandle;
+        _id = null;
+        _androidHandle = null;
+        if (unregisterTexture) {
+          platformFFI.registerPixelbufferTexture(_sessionId!, display, 0);
+          await Future.delayed(Duration(milliseconds: 100));
+        }
+        await kAndroidVideoTextureChannel
+            .invokeMethod<void>('unregisterRgbaTexture', {'id': id});
+        _destroying = false;
+        debugPrint(
+            "destroy android rgba surface texture: peerId: ${ffi.id} display:$_display, textureId:$id, handle:$handle");
+      }
+      return;
+    }
     if (!_destroying && _textureKey != -1 && _sessionId != null) {
       _destroying = true;
       if (unregisterTexture) {
@@ -56,18 +115,82 @@ class _PixelbufferTexture {
   }
 }
 
+const MethodChannel kMacosGpuTextureChannel =
+    MethodChannel('beamdesk/macos_gpu_texture');
+
+class DesktopGpuTextureRenderer {
+  final FlutterGpuTextureRenderer? _windowsRenderer;
+  final MethodChannel? _macosChannel;
+  final MethodChannel? _androidChannel;
+
+  DesktopGpuTextureRenderer({
+    bool? useMacosChannel,
+    bool? useAndroidChannel,
+    MethodChannel? macosChannel,
+    MethodChannel? androidChannel,
+    FlutterGpuTextureRenderer? windowsRenderer,
+  })  : _androidChannel = (useAndroidChannel ?? isAndroid)
+            ? (androidChannel ?? kAndroidVideoTextureChannel)
+            : null,
+        _macosChannel = !(useAndroidChannel ?? isAndroid) &&
+                (useMacosChannel ?? isMacOS)
+            ? (macosChannel ?? kMacosGpuTextureChannel)
+            : null,
+        _windowsRenderer = ((useAndroidChannel ?? isAndroid) ||
+                (useMacosChannel ?? isMacOS))
+            ? null
+            : (windowsRenderer ?? FlutterGpuTextureRenderer());
+
+  Future<int?> registerTexture() async {
+    if (_androidChannel != null) {
+      final res = await _androidChannel!
+          .invokeMapMethod<String, dynamic>('registerGpuTexture');
+      return (res?['textureId'] as num?)?.toInt();
+    }
+    if (_macosChannel != null) {
+      return await _macosChannel!.invokeMethod<int>('registerTexture');
+    }
+    return await _windowsRenderer!.registerTexture();
+  }
+
+  Future<int?> output(int id) async {
+    if (_androidChannel != null) {
+      final res = await _androidChannel!.invokeMethod<num>('output', {'id': id});
+      return res?.toInt();
+    }
+    if (_macosChannel != null) {
+      return await _macosChannel!.invokeMethod<int>('output', {'id': id});
+    }
+    return await _windowsRenderer!.output(id);
+  }
+
+  Future<void> unregisterTexture(int id) async {
+    if (_androidChannel != null) {
+      await _androidChannel!
+          .invokeMethod<void>('unregisterGpuTexture', {'id': id});
+      return;
+    }
+    if (_macosChannel != null) {
+      await _macosChannel!.invokeMethod<void>('unregisterTexture', {'id': id});
+      return;
+    }
+    await _windowsRenderer!.unregisterTexture(id);
+  }
+}
+
 class _GpuTexture {
   int _textureId = -1;
   SessionID? _sessionId;
   final support = bind.mainHasGpuTextureRender();
   bool _destroying = false;
+  bool _disposed = false;
   int _display = 0;
   int? _id;
   int? _output;
 
   int get display => _display;
 
-  final gpuTextureRenderer = FlutterGpuTextureRenderer();
+  final gpuTextureRenderer = DesktopGpuTextureRenderer();
 
   _GpuTexture();
 
@@ -77,11 +200,22 @@ class _GpuTexture {
       _display = d;
 
       gpuTextureRenderer.registerTexture().then((id) async {
+        if (_disposed) {
+          if (id != null) {
+            await gpuTextureRenderer.unregisterTexture(id);
+          }
+          return;
+        }
         _id = id;
         if (id != null) {
           _textureId = id;
           ffi.textureModel.setGpuTextureId(display: d, id: id);
           final output = await gpuTextureRenderer.output(id);
+          if (_disposed) {
+            await gpuTextureRenderer.unregisterTexture(id);
+            _textureId = -1;
+            return;
+          }
           _output = output;
           if (output != null) {
             platformFFI.registerGpuTexture(sessionId, d, output);
@@ -96,16 +230,18 @@ class _GpuTexture {
   }
 
   destroy(bool unregisterTexture, FFI ffi) async {
+    _disposed = true;
     // must stop texture render, render unregistered texture cause crash
     if (!_destroying && support && _sessionId != null && _textureId != -1) {
       _destroying = true;
+      final tid = _textureId;
+      _textureId = -1;
       if (unregisterTexture) {
         platformFFI.registerGpuTexture(_sessionId!, _display, 0);
         // sleep for a while to avoid the texture is used after it's unregistered.
         await Future.delayed(Duration(milliseconds: 100));
       }
-      await gpuTextureRenderer.unregisterTexture(_textureId);
-      _textureId = -1;
+      await gpuTextureRenderer.unregisterTexture(tid);
       _destroying = false;
       debugPrint(
           "destroy gpu texture: peerId: ${ffi.id} display:$_display, textureId:$_id, output:$_output");
@@ -227,10 +363,15 @@ class TextureModel {
   onRemotePageDispose(bool closeSession) async {
     final ffi = parent.target;
     if (ffi == null) return;
-    for (final texture in _pixelbufferRenderTextures.values) {
+    final pixelTextures = _pixelbufferRenderTextures.values.toList();
+    final gpuTextures = _gpuRenderTextures.values.toList();
+    _pixelbufferRenderTextures.clear();
+    _gpuRenderTextures.clear();
+    _control.clear();
+    for (final texture in pixelTextures) {
       await texture.destroy(closeSession, ffi);
     }
-    for (final texture in _gpuRenderTextures.values) {
+    for (final texture in gpuTextures) {
       await texture.destroy(closeSession, ffi);
     }
   }
@@ -238,10 +379,15 @@ class TextureModel {
   onViewCameraPageDispose(bool closeSession) async {
     final ffi = parent.target;
     if (ffi == null) return;
-    for (final texture in _pixelbufferRenderTextures.values) {
+    final pixelTextures = _pixelbufferRenderTextures.values.toList();
+    final gpuTextures = _gpuRenderTextures.values.toList();
+    _pixelbufferRenderTextures.clear();
+    _gpuRenderTextures.clear();
+    _control.clear();
+    for (final texture in pixelTextures) {
       await texture.destroy(closeSession, ffi);
     }
-    for (final texture in _gpuRenderTextures.values) {
+    for (final texture in gpuTextures) {
       await texture.destroy(closeSession, ffi);
     }
   }

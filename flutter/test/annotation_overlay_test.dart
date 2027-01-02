@@ -7,17 +7,66 @@ import 'package:flutter_hbb/generated_bridge.dart' show RustdeskImpl;
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:uuid/uuid.dart';
+
+final _testSessionId = UuidValue('00000000-0000-0000-0000-000000000000');
 
 class _TestBinding extends Fake implements RustdeskImpl {
+  final List<Map<String, dynamic>> sentAnnotations = [];
+
   @override
   String translate(
           {required String name, required String locale, dynamic hint}) =>
       name;
+
+  @override
+  Future<void> sessionSendAnnotation(
+      {required UuidValue sessionId,
+      required String json,
+      dynamic hint}) async {
+    sentAnnotations.add(jsonDecode(json) as Map<String, dynamic>);
+  }
+}
+
+class _FakeCanvasModel extends CanvasModel {
+  _FakeCanvasModel(WeakReference<FFI> parent) : super(parent);
+
+  @override
+  double get x => 0.0;
+
+  @override
+  double get y => 0.0;
+
+  @override
+  double get scale => 1.0;
+
+  @override
+  int getDisplayWidth() => 400;
+
+  @override
+  int getDisplayHeight() => 300;
+}
+
+class _FakeAnnotationFFI implements FFI {
+  @override
+  UuidValue get sessionId => _testSessionId;
+
+  @override
+  late final FfiModel ffiModel = FfiModel(WeakReference(this));
+
+  @override
+  late final CanvasModel canvasModel = _FakeCanvasModel(WeakReference(this));
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
+  late _TestBinding testBinding;
   setUpAll(() {
-    platformFFI.setBindingForTesting(_TestBinding());
+    testBinding = _TestBinding();
+    platformFFI.setBindingForTesting(testBinding);
   });
   testWidgets('slim toolbar stays compact (30px) and toggles tools/colors/actions',
       (WidgetTester tester) async {
@@ -187,5 +236,99 @@ void main() {
     expect(multiNorm!.display, 1);
     expect(multiNorm.norm.dx, closeTo(0.5, 1e-6));
     expect(multiNorm.norm.dy, closeTo(0.5, 1e-6));
+  });
+
+  testWidgets(
+      'AnnotationCanvasOverlay commits 4 consecutive rects and texts without layout or focus regressions',
+      (WidgetTester tester) async {
+    testBinding.sentAnnotations.clear();
+    final ffi = _FakeAnnotationFFI();
+    ffi.ffiModel.pi.platform = kPeerPlatformMacOS;
+    ffi.ffiModel.pi.displays.add(Display()
+      ..width = 400
+      ..height = 300);
+
+    final controller = AnnotationSessionController();
+    addTearDown(controller.dispose);
+    controller.active.value = true;
+    controller.tool.value = AnnotationTool.rect;
+
+    final focusTypingStates = <bool>[];
+    var underlyingTaps = 0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ChangeNotifierProvider<CanvasModel>.value(
+            value: ffi.canvasModel,
+            child: SizedBox(
+              width: 400,
+              height: 300,
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: GestureDetector(
+                      onTapDown: (_) => underlyingTaps++,
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: AnnotationCanvasOverlay(
+                      peerId: 'peer-1',
+                      ffi: ffi,
+                      controller: controller,
+                      onTextInputFocusChanged: () {
+                        focusTypingStates.add(
+                            controller.pendingTextScreenPos.value != null);
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // Draw 4 consecutive rectangles; none should stall or leak to underlying layer.
+    for (var i = 0; i < 4; i++) {
+      final start = Offset(40.0 + i * 20, 80.0);
+      final gesture = await tester.startGesture(start);
+      await tester.pump();
+      await gesture.moveBy(const Offset(50, 40));
+      await tester.pump();
+      await gesture.up();
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    expect(underlyingTaps, 0);
+    expect(
+      testBinding.sentAnnotations
+          .where((e) => e['action'] == 'upsert' && e['shape']['kind'] == 'rect')
+          .length,
+      4,
+    );
+
+    // Place and submit 4 consecutive text annotations; focus callback sees typing=false on submit.
+    controller.selectTool(AnnotationTool.text);
+    await tester.pump();
+    for (var i = 0; i < 4; i++) {
+      await tester.tapAt(Offset(80.0 + i * 30, 140.0));
+      await tester.pump();
+      expect(find.byKey(const Key('annotation-inline-text-field')),
+          findsOneWidget);
+      await tester.enterText(
+          find.byKey(const Key('annotation-inline-text-field')), 'note-$i');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(controller.pendingTextScreenPos.value, isNull);
+      expect(focusTypingStates.last, isFalse);
+    }
+    expect(
+      testBinding.sentAnnotations
+          .where((e) => e['action'] == 'upsert' && e['shape']['kind'] == 'text')
+          .length,
+      4,
+    );
   });
 }

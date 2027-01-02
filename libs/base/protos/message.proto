@@ -784,11 +784,19 @@ message BackNotification {
     ScreenLocked = 1;
     ScreenUnlocked = 2;
   }
+  enum NetworkType {
+    NetworkUnknown = 0;
+    NetworkWifi = 1;
+    NetworkCellular = 2;
+    Network4G = 3;
+    Network5G = 4;
+  }
 
   oneof union {
     PrivacyModeState privacy_mode_state = 1;
     BlockInputState block_input_state = 2;
     ScreenLockState screen_lock_state = 5;
+    NetworkType network_type = 6;
   }
   // Supplementary message, for "PrvOnFailed" and "PrvOffFailed"
   string details = 3;

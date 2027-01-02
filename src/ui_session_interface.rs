@@ -27,7 +27,7 @@ use hbb_common::{
     whoami, SessionID, Stream,
 };
 use rdev::{Event, EventType::*, KeyCode};
-#[cfg(all(feature = "vram", feature = "flutter"))]
+#[cfg(all(any(feature = "vram", target_os = "macos", target_os = "android"), feature = "flutter"))]
 use std::ffi::c_void;
 use std::{
     collections::HashMap,
@@ -1769,6 +1769,7 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     );
     fn update_block_input_state(&self, on: bool);
     fn update_screen_lock_state(&self, _locked: Option<bool>) {}
+    fn update_peer_network_type(&self, _network: &str) {}
     fn job_progress(&self, id: i32, file_num: i32, speed: f64, finished_size: f64);
     fn adapt_size(&self);
     fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb);
@@ -1784,7 +1785,7 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn on_voice_call_incoming(&self);
     fn get_rgba(&self, display: usize) -> *const u8;
     fn next_rgba(&self, display: usize);
-    #[cfg(all(feature = "vram", feature = "flutter"))]
+    #[cfg(all(any(feature = "vram", target_os = "macos", target_os = "android"), feature = "flutter"))]
     fn on_texture(&self, display: usize, texture: *mut c_void);
     fn set_multiple_windows_session(&self, sessions: Vec<WindowsSession>);
     fn set_current_display(&self, disp_idx: i32);

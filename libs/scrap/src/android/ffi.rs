@@ -14,15 +14,76 @@ use hbb_common::protobuf::Message;
 use jni::errors::{Error as JniError, Result as JniResult};
 use lazy_static::lazy_static;
 use serde::Deserialize;
-use std::ops::Not;
-use std::os::raw::c_void;
-use std::sync::{Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    ops::Not,
+    os::raw::c_void,
+    ptr,
+    sync::{
+        atomic::{AtomicI32, Ordering},
+        Mutex, RwLock,
+    },
+    time::{Duration, Instant},
+};
+
+static ANDROID_NETWORK_TYPE: AtomicI32 = AtomicI32::new(0);
+
+const WINDOW_FORMAT_RGBA_8888: i32 = 1;
+
+#[repr(C)]
+struct ANativeWindowBuffer {
+    width: i32,
+    height: i32,
+    stride: i32,
+    format: i32,
+    bits: *mut c_void,
+    reserved: [u32; 6],
+}
+
+#[link(name = "android")]
+extern "C" {
+    fn ANativeWindow_fromSurface(
+        env: *mut jni::sys::JNIEnv,
+        surface: jni::sys::jobject,
+    ) -> *mut c_void;
+    fn ANativeWindow_release(window: *mut c_void);
+    fn ANativeWindow_setBuffersGeometry(
+        window: *mut c_void,
+        width: i32,
+        height: i32,
+        format: i32,
+    ) -> i32;
+    fn ANativeWindow_lock(
+        window: *mut c_void,
+        out_buffer: *mut ANativeWindowBuffer,
+        in_out_dirty_bounds: *mut c_void,
+    ) -> i32;
+    fn ANativeWindow_unlockAndPost(window: *mut c_void) -> i32;
+}
+
+struct RgbaSurfaceWindow {
+    window: *mut c_void,
+    width: i32,
+    height: i32,
+}
+
+unsafe impl Send for RgbaSurfaceWindow {}
+
+impl Drop for RgbaSurfaceWindow {
+    fn drop(&mut self) {
+        if !self.window.is_null() {
+            unsafe { ANativeWindow_release(self.window) };
+            self.window = ptr::null_mut();
+        }
+    }
+}
 
 lazy_static! {
     static ref JVM: RwLock<Option<JavaVM>> = RwLock::new(None);
     static ref MAIN_SERVICE_CTX: RwLock<Option<GlobalRef>> = RwLock::new(None); // MainService -> video service / audio service / info
     static ref APPLICATION_CONTEXT: RwLock<Option<GlobalRef>> = RwLock::new(None);
+    static ref VIDEO_TEXTURE_BRIDGE: RwLock<Option<GlobalRef>> = RwLock::new(None);
+    static ref RGBA_SURFACES: Mutex<HashMap<usize, RgbaSurfaceWindow>> = Mutex::new(HashMap::new());
     static ref VIDEO_RAW: Mutex<FrameRaw> = Mutex::new(FrameRaw::new("video", MAX_VIDEO_FRAME_TIMEOUT));
     static ref AUDIO_RAW: Mutex<FrameRaw> = Mutex::new(FrameRaw::new("audio", MAX_AUDIO_FRAME_TIMEOUT));
     static ref NDK_CONTEXT_INITED: Mutex<bool> = Default::default();
@@ -533,4 +594,259 @@ fn call_document_storage(request: &str) -> hbb_common::ResultType<String> {
         env.exception_clear()?;
     }
     Ok(result?)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_ffi_FFI_setVideoTextureBridge(
+    env: JNIEnv,
+    _class: JClass,
+    bridge: JObject,
+) {
+    if bridge.is_null() {
+        *VIDEO_TEXTURE_BRIDGE.write().unwrap() = None;
+        return;
+    }
+    if let Ok(jvm) = env.get_java_vm() {
+        let mut jvm_lock = JVM.write().unwrap();
+        if jvm_lock.is_none() {
+            *jvm_lock = Some(jvm);
+        }
+    }
+    if let Ok(global_bridge) = env.new_global_ref(bridge) {
+        *VIDEO_TEXTURE_BRIDGE.write().unwrap() = Some(global_bridge);
+        log::info!("Android video texture bridge registered");
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_ffi_FFI_registerAndroidRgbaSurface(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jni::sys::jlong,
+    surface: JObject,
+) {
+    if handle <= 0 || surface.is_null() {
+        return;
+    }
+    let window =
+        unsafe { ANativeWindow_fromSurface(env.get_native_interface(), surface.as_raw()) };
+    if window.is_null() {
+        log::error!("ANativeWindow_fromSurface returned null for handle={handle}");
+        return;
+    }
+    RGBA_SURFACES.lock().unwrap().insert(
+        handle as usize,
+        RgbaSurfaceWindow {
+            window,
+            width: 0,
+            height: 0,
+        },
+    );
+}
+
+#[no_mangle]
+pub extern "system" fn Java_ffi_FFI_unregisterAndroidRgbaSurface(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jni::sys::jlong,
+) {
+    if handle <= 0 {
+        return;
+    }
+    RGBA_SURFACES.lock().unwrap().remove(&(handle as usize));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_ffi_FFI_setNetworkType(
+    _env: JNIEnv,
+    _class: JClass,
+    network_type: jni::sys::jint,
+) {
+    ANDROID_NETWORK_TYPE.store(network_type, Ordering::Relaxed);
+}
+
+pub fn get_network_type() -> i32 {
+    ANDROID_NETWORK_TYPE.load(Ordering::Relaxed)
+}
+
+pub fn has_video_texture_bridge() -> bool {
+    JVM.read().unwrap().is_some() && VIDEO_TEXTURE_BRIDGE.read().unwrap().is_some()
+}
+
+pub fn render_rgba_to_surface(
+    handle: usize,
+    data: &[u8],
+    width: usize,
+    height: usize,
+    src_stride: usize,
+) -> bool {
+    if handle == 0 || width == 0 || height == 0 || src_stride < width * 4 {
+        return false;
+    }
+    if data.len() < src_stride.saturating_mul(height) {
+        return false;
+    }
+    let mut surfaces = RGBA_SURFACES.lock().unwrap();
+    let Some(entry) = surfaces.get_mut(&handle) else {
+        return false;
+    };
+    if entry.window.is_null() {
+        return false;
+    }
+    let w = width as i32;
+    let h = height as i32;
+    if entry.width != w || entry.height != h {
+        let rc = unsafe {
+            ANativeWindow_setBuffersGeometry(entry.window, w, h, WINDOW_FORMAT_RGBA_8888)
+        };
+        if rc != 0 {
+            log::error!("ANativeWindow_setBuffersGeometry({w}x{h}) failed: {rc}");
+            return false;
+        }
+        entry.width = w;
+        entry.height = h;
+    }
+
+    let mut buffer = ANativeWindowBuffer {
+        width: 0,
+        height: 0,
+        stride: 0,
+        format: 0,
+        bits: ptr::null_mut(),
+        reserved: [0; 6],
+    };
+    let lock_rc = unsafe { ANativeWindow_lock(entry.window, &mut buffer, ptr::null_mut()) };
+    if lock_rc != 0 {
+        return false;
+    }
+    if buffer.bits.is_null() || buffer.stride <= 0 || buffer.height <= 0 {
+        unsafe { ANativeWindow_unlockAndPost(entry.window) };
+        return false;
+    }
+
+    let copy_rows = height.min(buffer.height as usize);
+    let copy_cols = width.min(buffer.width.max(0) as usize);
+    let copy_bytes = copy_cols * 4;
+    let dst_stride = (buffer.stride as usize) * 4;
+    if copy_bytes > 0 && dst_stride >= copy_bytes {
+        unsafe {
+            let src_base = data.as_ptr();
+            let dst_base = buffer.bits as *mut u8;
+            if src_stride == dst_stride && copy_bytes == src_stride {
+                ptr::copy_nonoverlapping(src_base, dst_base, copy_rows * copy_bytes);
+            } else {
+                for row in 0..copy_rows {
+                    ptr::copy_nonoverlapping(
+                        src_base.add(row * src_stride),
+                        dst_base.add(row * dst_stride),
+                        copy_bytes,
+                    );
+                }
+            }
+        }
+    }
+
+    let post_rc = unsafe { ANativeWindow_unlockAndPost(entry.window) };
+    post_rc == 0
+}
+
+pub fn call_video_supports_codec(codec_type: i32) -> bool {
+    let bridge = VIDEO_TEXTURE_BRIDGE.read().unwrap().clone();
+    let Some(bridge) = bridge else {
+        return false;
+    };
+    let jvm_guard = JVM.read().unwrap();
+    let Some(jvm) = jvm_guard.as_ref() else {
+        return false;
+    };
+    let Ok(mut env) = jvm.attach_current_thread_as_daemon() else {
+        return false;
+    };
+    let res = env.with_local_frame(4, |env| -> JniResult<bool> {
+        env.call_method(&bridge, "supportsCodec", "(I)Z", &[JValue::Int(codec_type)])?
+            .z()
+    });
+    if res.is_err() && env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    res.unwrap_or(false)
+}
+
+pub fn call_video_decode_frame(
+    handle: usize,
+    codec_type: i32,
+    data: &[u8],
+    csd0: Option<&[u8]>,
+    csd1: Option<&[u8]>,
+    reconfigure: bool,
+    is_key_frame: bool,
+) -> hbb_common::ResultType<i64> {
+    use hbb_common::anyhow::anyhow;
+
+    let bridge = VIDEO_TEXTURE_BRIDGE
+        .read()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| anyhow!("Android video texture bridge unavailable"))?;
+    let jvm_guard = JVM.read().unwrap();
+    let jvm = jvm_guard
+        .as_ref()
+        .ok_or_else(|| anyhow!("Android JVM unavailable"))?;
+    let mut env = jvm.attach_current_thread_as_daemon()?;
+    let result = env.with_local_frame(16, |env| -> JniResult<i64> {
+        let data_arr = JObject::from(env.byte_array_from_slice(data)?);
+        let csd0_obj = match csd0 {
+            Some(bytes) => JObject::from(env.byte_array_from_slice(bytes)?),
+            None => JObject::null(),
+        };
+        let csd1_obj = match csd1 {
+            Some(bytes) => JObject::from(env.byte_array_from_slice(bytes)?),
+            None => JObject::null(),
+        };
+        env.call_method(
+            &bridge,
+            "decodeFrame",
+            "(JI[B[B[BZZ)J",
+            &[
+                JValue::Long(handle as i64),
+                JValue::Int(codec_type),
+                JValue::Object(&data_arr),
+                JValue::Object(&csd0_obj),
+                JValue::Object(&csd1_obj),
+                JValue::Bool(jboolean::from(reconfigure)),
+                JValue::Bool(jboolean::from(is_key_frame)),
+            ],
+        )?
+        .j()
+    });
+    if result.is_err() && env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    Ok(result?)
+}
+
+pub fn call_video_release_decoder(handle: usize) {
+    let bridge = VIDEO_TEXTURE_BRIDGE.read().unwrap().clone();
+    let Some(bridge) = bridge else {
+        return;
+    };
+    let jvm_guard = JVM.read().unwrap();
+    let Some(jvm) = jvm_guard.as_ref() else {
+        return;
+    };
+    let Ok(mut env) = jvm.attach_current_thread_as_daemon() else {
+        return;
+    };
+    let res = env.with_local_frame(4, |env| -> JniResult<()> {
+        env.call_method(
+            &bridge,
+            "releaseDecoder",
+            "(J)V",
+            &[JValue::Long(handle as i64)],
+        )?;
+        Ok(())
+    });
+    if res.is_err() && env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
 }

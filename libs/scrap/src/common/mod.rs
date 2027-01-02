@@ -38,10 +38,14 @@ cfg_if! {
     }
 }
 
+#[cfg(any(target_os = "android", test))]
+pub mod android_surface;
 pub mod codec;
 pub mod convert;
 #[cfg(feature = "hwcodec")]
 pub mod hwcodec;
+#[cfg(target_os = "macos")]
+pub mod macos_vt;
 #[cfg(feature = "mediacodec")]
 pub mod mediacodec;
 pub mod vpxcodec;

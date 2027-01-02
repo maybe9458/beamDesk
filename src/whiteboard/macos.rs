@@ -16,7 +16,12 @@ use piet::{
     FontFamily, RenderContext, Text, TextLayout, TextLayoutBuilder,
 };
 use piet_coregraphics::{CoreGraphicsContext, CoreGraphicsTextLayout};
-use std::{collections::HashMap, sync::Arc, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    hash::Hash,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tao::{
     dpi::{LogicalPosition, LogicalSize, PhysicalPosition},
     event::{ElementState, Event, MouseButton, StartCause, WindowEvent},
@@ -46,7 +51,11 @@ struct CursorInfo {
     cursor: Cursor,
 }
 
-fn set_window_properties(window: &Arc<Window>, ignores_mouse: bool) -> ResultType<()> {
+fn set_window_properties(
+    window: &Arc<Window>,
+    ignores_mouse: bool,
+    level: i64,
+) -> ResultType<()> {
     let handle = window.window_handle()?;
     if let RawWindowHandle::AppKit(appkit_handle) = handle.as_raw() {
         unsafe {
@@ -59,7 +68,7 @@ fn set_window_properties(window: &Arc<Window>, ignores_mouse: bool) -> ResultTyp
                 bail!("Ns window of the ns view is null.");
             }
             let _: () = msg_send![ns_window, setOpaque: false];
-            let _: () = msg_send![ns_window, setLevel: MAXIMUM_WINDOW_LEVEL];
+            let _: () = msg_send![ns_window, setLevel: level];
             // NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorIgnoresCycle
             let _: () = msg_send![ns_window, setCollectionBehavior: 5];
             let current_style_mask: u64 = msg_send![ns_window, styleMask];
@@ -70,6 +79,82 @@ fn set_window_properties(window: &Arc<Window>, ignores_mouse: bool) -> ResultTyp
         }
     }
     Ok(())
+}
+
+fn set_view_needs_display(window: &Arc<Window>) {
+    if let Ok(handle) = window.window_handle() {
+        if let RawWindowHandle::AppKit(appkit_handle) = handle.as_raw() {
+            unsafe {
+                let ns_view = appkit_handle.ns_view.as_ptr() as *mut Object;
+                if !ns_view.is_null() {
+                    let _: () = msg_send![ns_view, setNeedsDisplay: true];
+                }
+            }
+        }
+    }
+}
+
+/// Tracks macOS views marked with `setNeedsDisplay:YES` so `tao`'s `ControlFlow::Wait`
+/// wakes AppKit's `CA::Transaction` display pass (`drawRect:`) instead of sleeping while dirty.
+#[derive(Debug)]
+struct DisplayWakeState<Id: Eq + Hash> {
+    dirty: HashSet<Id>,
+    pending_wakes: u8,
+}
+
+impl<Id: Eq + Hash> Default for DisplayWakeState<Id> {
+    fn default() -> Self {
+        Self {
+            dirty: HashSet::new(),
+            pending_wakes: 0,
+        }
+    }
+}
+
+impl<Id: Eq + Hash> DisplayWakeState<Id> {
+    fn mark_dirty(&mut self, id: Id) {
+        self.dirty.insert(id);
+        self.pending_wakes = 2;
+    }
+
+    fn clear_window(&mut self, id: &Id) {
+        self.dirty.remove(id);
+        if self.dirty.is_empty() {
+            self.pending_wakes = 0;
+        }
+    }
+
+    fn on_drawn(&mut self, id: &Id) {
+        self.clear_window(id);
+    }
+
+    fn on_timer_wake(&mut self) {
+        self.pending_wakes = self.pending_wakes.saturating_sub(1);
+        if self.pending_wakes == 0 {
+            self.dirty.clear();
+        }
+    }
+
+    fn next_control_flow(&self, has_ripples: bool, now: Instant) -> ControlFlow {
+        if has_ripples {
+            ControlFlow::WaitUntil(now + Duration::from_millis(16))
+        } else if self.pending_wakes > 0 {
+            ControlFlow::WaitUntil(now + Duration::from_millis(4))
+        } else {
+            ControlFlow::Wait
+        }
+    }
+}
+
+fn mark_window_dirty(window: &Arc<Window>, wakes: &mut DisplayWakeState<WindowId>) {
+    set_view_needs_display(window);
+    wakes.mark_dirty(window.id());
+}
+
+fn mark_windows_dirty(windows: &[WindowState], wakes: &mut DisplayWakeState<WindowId>) {
+    for w in windows {
+        mark_window_dirty(&w.window, wakes);
+    }
 }
 
 fn set_ignores_mouse_events(window: &Arc<Window>, ignores_mouse: bool) {
@@ -118,7 +203,7 @@ fn create_windows(event_loop: &EventLoop<(String, CustomEvent)>) -> ResultType<V
             .with_inner_size(monitor.size());
 
         let window = Arc::new(window_builder.build::<(String, CustomEvent)>(event_loop)?);
-        set_window_properties(&window, true)?;
+        set_window_properties(&window, true, MAXIMUM_WINDOW_LEVEL - 1)?;
 
         let mut scale_factor = window.scale_factor();
         if scale_factor == 0.0 {
@@ -162,7 +247,7 @@ fn create_toolbar_window(
     match builder.build::<(String, CustomEvent)>(event_loop) {
         Ok(win) => {
             let win = Arc::new(win);
-            if let Err(e) = set_window_properties(&win, false) {
+            if let Err(e) = set_window_properties(&win, false, MAXIMUM_WINDOW_LEVEL) {
                 log::error!("Failed to configure annotation toolbar window: {}", e);
             }
             Some(win)
@@ -178,6 +263,7 @@ fn sync_toolbar_window(
     toolbar_win: &Option<Arc<Window>>,
     windows: &[WindowState],
     toolbar: &HostToolbarState,
+    wakes: &mut DisplayWakeState<WindowId>,
 ) {
     let interactive = toolbar.is_canvas_interactive();
     for w in windows {
@@ -188,6 +274,7 @@ fn sync_toolbar_window(
     };
     if !toolbar.visible {
         win.set_visible(false);
+        wakes.clear_window(&win.id());
         return;
     }
     let (tw, th) = toolbar.current_size();
@@ -203,7 +290,7 @@ fn sync_toolbar_window(
     }
     win.set_visible(true);
     set_ignores_mouse_events(win, false);
-    win.request_redraw();
+    mark_window_dirty(win, wakes);
 }
 
 #[inline]
@@ -359,16 +446,15 @@ fn draw_text_pin(context: &mut CoreGraphicsContext, pin: &PendingTextPin, width:
     context.stroke(Line::new((x, y - 10.0), (x, y + 10.0)), &color, 2.0);
 }
 
-fn draw_toolbar_window(window: &Arc<Window>, toolbar: &HostToolbarState) {
+fn draw_toolbar_window(window: &Arc<Window>, toolbar: &HostToolbarState) -> bool {
     if !toolbar.visible {
-        return;
+        return false;
     }
     let (tw, th) = toolbar.current_size();
     let (w, h) = (tw as f64, th as f64);
     if let Ok(handle) = window.window_handle() {
-        if let RawWindowHandle::AppKit(appkit_handle) = handle.as_raw() {
+        if let RawWindowHandle::AppKit(_) = handle.as_raw() {
             unsafe {
-                let ns_view = appkit_handle.ns_view.as_ptr() as *mut Object;
                 let current_context: *mut Object =
                     msg_send![class!(NSGraphicsContext), currentContext];
                 if !current_context.is_null() {
@@ -526,12 +612,13 @@ fn draw_toolbar_window(window: &Arc<Window>, toolbar: &HostToolbarState) {
                         if let Err(e) = ctx.finish() {
                             log::error!("Failed to draw annotation toolbar: {}", e);
                         }
+                        return true;
                     }
                 }
-                let _: () = msg_send![ns_view, setNeedsDisplay: true];
             }
         }
     }
+    false
 }
 
 fn draw_tool_icon(ctx: &mut CoreGraphicsContext, tool: HostTool, cx: f64, cy: f64, fg: &piet::Color) {
@@ -589,16 +676,15 @@ fn draw_cursors(
     map_cursor_text: &mut HashMap<(String, u32), CoreGraphicsTextLayout>,
     annotations: &AnnotationStore,
     draft: &HostDraftState,
-) {
+) -> bool {
     for window in windows.iter() {
         if window.window.id() != window_id {
             continue;
         }
 
         if let Ok(handle) = window.window.window_handle() {
-            if let RawWindowHandle::AppKit(appkit_handle) = handle.as_raw() {
+            if let RawWindowHandle::AppKit(_) = handle.as_raw() {
                 unsafe {
-                    let ns_view = appkit_handle.ns_view.as_ptr() as *mut Object;
                     let current_context: *mut Object =
                         msg_send![class!(NSGraphicsContext), currentContext];
                     if !current_context.is_null() {
@@ -698,15 +784,16 @@ fn draw_cursors(
                             if let Err(e) = context.finish() {
                                 log::error!("Failed to draw cursor: {}", e);
                             }
+                            return true;
                         } else {
                             log::warn!("CGContext is null");
                         }
                     }
-                    let _: () = msg_send![ns_view, setNeedsDisplay:true];
                 }
             }
         }
     }
+    false
 }
 
 pub(super) fn create_event_loop() -> ResultType<()> {
@@ -739,17 +826,19 @@ pub(super) fn create_event_loop() -> ResultType<()> {
     let mut toolbar = HostToolbarState::default();
     let mut draft = HostDraftState::default();
     let mut last_pointer: HashMap<WindowId, (f64, f64)> = HashMap::new();
+    let mut wakes: DisplayWakeState<WindowId> = DisplayWakeState::default();
 
     event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Poll;
-
         match event {
             Event::NewEvents(StartCause::Init) => {
                 for window in windows.iter() {
                     window.window.set_outer_position(window.outer_position);
-                    window.window.request_redraw();
                 }
+                mark_windows_dirty(&windows, &mut wakes);
                 crate::platform::hide_dock();
+            }
+            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
+                wakes.on_timer_wake();
             }
             Event::WindowEvent {
                 window_id, event, ..
@@ -778,7 +867,7 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                             let nx = (lx / ws.logical_size.width.max(1.0)) as f32;
                             let ny = (ly / ws.logical_size.height.max(1.0)) as f32;
                             if draft.update_drag(nx, ny) {
-                                ws.window.request_redraw();
+                                mark_window_dirty(&ws.window, &mut wakes);
                             }
                         }
                     }
@@ -796,7 +885,12 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                                         ToolbarHit::ExpandCollapsed => {
                                             toolbar.expanded = true;
                                             toolbar.has_remote_activity = false;
-                                            sync_toolbar_window(&toolbar_win, &windows, &toolbar);
+                                            sync_toolbar_window(
+                                                &toolbar_win,
+                                                &windows,
+                                                &toolbar,
+                                                &mut wakes,
+                                            );
                                             send_feedback(WhiteboardFeedback::ToolbarExpanded(
                                                 true,
                                             ));
@@ -805,13 +899,19 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                                             toolbar.tool = t;
                                             if t == HostTool::Passthrough {
                                                 draft.cancel();
+                                                mark_windows_dirty(&windows, &mut wakes);
                                             }
-                                            sync_toolbar_window(&toolbar_win, &windows, &toolbar);
+                                            sync_toolbar_window(
+                                                &toolbar_win,
+                                                &windows,
+                                                &toolbar,
+                                                &mut wakes,
+                                            );
                                         }
                                         ToolbarHit::Color(idx) => {
                                             toolbar.color_idx = idx;
                                             if let Some(tw) = &toolbar_win {
-                                                tw.request_redraw();
+                                                mark_window_dirty(tw, &mut wakes);
                                             }
                                         }
                                         ToolbarHit::Undo => {
@@ -823,6 +923,7 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                                                 active: true,
                                             };
                                             annotations.apply(&cmd);
+                                            mark_windows_dirty(&windows, &mut wakes);
                                             send_feedback(WhiteboardFeedback::HostCommand(cmd));
                                         }
                                         ToolbarHit::ClearAll => {
@@ -835,13 +936,20 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                                                 active: true,
                                             };
                                             annotations.apply(&cmd);
+                                            mark_windows_dirty(&windows, &mut wakes);
                                             send_feedback(WhiteboardFeedback::HostCommand(cmd));
                                         }
                                         ToolbarHit::Collapse => {
                                             draft.cancel();
                                             toolbar.expanded = false;
                                             toolbar.tool = HostTool::Passthrough;
-                                            sync_toolbar_window(&toolbar_win, &windows, &toolbar);
+                                            mark_windows_dirty(&windows, &mut wakes);
+                                            sync_toolbar_window(
+                                                &toolbar_win,
+                                                &windows,
+                                                &toolbar,
+                                                &mut wakes,
+                                            );
                                             send_feedback(WhiteboardFeedback::ToolbarExpanded(
                                                 false,
                                             ));
@@ -866,7 +974,7 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                                     ) {
                                         send_feedback(fb);
                                     }
-                                    ws.window.request_redraw();
+                                    mark_window_dirty(&ws.window, &mut wakes);
                                 }
                                 ElementState::Released => {
                                     if let Some(shape) = draft.finish_drag() {
@@ -880,7 +988,7 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                                         annotations.apply(&cmd);
                                         send_feedback(WhiteboardFeedback::HostCommand(cmd));
                                     }
-                                    ws.window.request_redraw();
+                                    mark_window_dirty(&ws.window, &mut wakes);
                                 }
                                 _ => {}
                             }
@@ -894,16 +1002,18 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                     {
                         draft.cancel();
                         toolbar.tool = HostTool::Passthrough;
-                        sync_toolbar_window(&toolbar_win, &windows, &toolbar);
+                        mark_windows_dirty(&windows, &mut wakes);
+                        sync_toolbar_window(&toolbar_win, &windows, &toolbar, &mut wakes);
                     }
                 }
                 _ => {}
             },
             Event::RedrawRequested(window_id) => {
-                if Some(window_id) == toolbar_win_id {
-                    if let Some(tw) = &toolbar_win {
-                        draw_toolbar_window(tw, &toolbar);
-                    }
+                let drawn = if Some(window_id) == toolbar_win_id {
+                    toolbar_win
+                        .as_ref()
+                        .map(|tw| draw_toolbar_window(tw, &toolbar))
+                        .unwrap_or(false)
                 } else {
                     draw_cursors(
                         &windows,
@@ -913,16 +1023,20 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                         &mut map_cursor_text,
                         &annotations,
                         &draft,
-                    );
+                    )
+                };
+                if drawn {
+                    wakes.on_drawn(&window_id);
                 }
             }
             Event::MainEventsCleared => {
                 for window in windows.iter() {
-                    window.window.request_redraw();
-                }
-                if toolbar.visible {
-                    if let Some(tw) = &toolbar_win {
-                        tw.request_redraw();
+                    if window_ripples
+                        .get(&window.window.id())
+                        .map(|r| !r.is_empty())
+                        .unwrap_or(false)
+                    {
+                        mark_window_dirty(&window.window, &mut wakes);
                     }
                 }
             }
@@ -968,7 +1082,7 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                                 },
                             },
                         );
-                        window.window.request_redraw();
+                        mark_window_dirty(&window.window, &mut wakes);
                         break;
                     }
                 }
@@ -986,26 +1100,30 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                         draft.cancel();
                     }
                     annotations.apply(&cmd);
-                    for w in &windows {
-                        w.window.request_redraw();
-                    }
+                    mark_windows_dirty(&windows, &mut wakes);
                 }
                 CustomEvent::HostToolbar {
                     visible,
                     expanded,
                     has_remote_activity,
                 } => {
-                    toolbar.visible = visible;
-                    toolbar.expanded = expanded;
-                    toolbar.has_remote_activity = has_remote_activity;
-                    if !visible || !expanded {
-                        toolbar.tool = HostTool::Passthrough;
-                        draft.cancel();
+                    let changed = toolbar.visible != visible
+                        || toolbar.expanded != expanded
+                        || toolbar.has_remote_activity != has_remote_activity;
+                    if changed {
+                        toolbar.visible = visible;
+                        toolbar.expanded = expanded;
+                        toolbar.has_remote_activity = has_remote_activity;
+                        if !visible || !expanded {
+                            toolbar.tool = HostTool::Passthrough;
+                            draft.cancel();
+                        }
+                        sync_toolbar_window(&toolbar_win, &windows, &toolbar, &mut wakes);
                     }
-                    sync_toolbar_window(&toolbar_win, &windows, &toolbar);
                 }
                 CustomEvent::ClearTextPin => {
                     draft.text_pin = None;
+                    mark_windows_dirty(&windows, &mut wakes);
                 }
                 CustomEvent::Clear => {
                     if k.ends_with("-annotation") {
@@ -1014,10 +1132,11 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                         toolbar.visible = false;
                         toolbar.expanded = false;
                         toolbar.tool = HostTool::Passthrough;
-                        sync_toolbar_window(&toolbar_win, &windows, &toolbar);
+                        sync_toolbar_window(&toolbar_win, &windows, &toolbar, &mut wakes);
                     } else {
                         last_cursors.remove(&k);
                     }
+                    mark_windows_dirty(&windows, &mut wakes);
                 }
                 CustomEvent::Exit => {
                     *control_flow = ControlFlow::Exit;
@@ -1025,5 +1144,52 @@ pub(super) fn create_event_loop() -> ResultType<()> {
             },
             _ => (),
         }
+
+        if *control_flow != ControlFlow::Exit {
+            let has_ripples = window_ripples.values().any(|r| !r.is_empty());
+            *control_flow = wakes.next_control_flow(has_ripples, Instant::now());
+        }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_wake_state_wakes_and_settles_for_every_consecutive_annotation() {
+        let mut wakes: DisplayWakeState<u32> = DisplayWakeState::default();
+        let now = Instant::now();
+        assert_eq!(wakes.next_control_flow(false, now), ControlFlow::Wait);
+
+        // Simulate 4 consecutive annotations (odd and even must behave identically).
+        for _ in 0..4 {
+            wakes.mark_dirty(1);
+            assert!(matches!(
+                wakes.next_control_flow(false, now),
+                ControlFlow::WaitUntil(_)
+            ));
+            wakes.on_timer_wake();
+            wakes.on_drawn(&1);
+            assert_eq!(wakes.next_control_flow(false, now), ControlFlow::Wait);
+        }
+    }
+
+    #[test]
+    fn display_wake_state_stops_waking_hidden_window_after_two_ticks() {
+        let mut wakes: DisplayWakeState<u32> = DisplayWakeState::default();
+        let now = Instant::now();
+        wakes.mark_dirty(99);
+        assert!(matches!(
+            wakes.next_control_flow(false, now),
+            ControlFlow::WaitUntil(_)
+        ));
+        wakes.on_timer_wake();
+        assert!(matches!(
+            wakes.next_control_flow(false, now),
+            ControlFlow::WaitUntil(_)
+        ));
+        wakes.on_timer_wake();
+        assert_eq!(wakes.next_control_flow(false, now), ControlFlow::Wait);
+    }
 }

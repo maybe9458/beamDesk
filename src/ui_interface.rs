@@ -189,13 +189,14 @@ pub fn get_option<T: AsRef<str>>(key: T) -> String {
 #[inline]
 pub fn use_texture_render() -> bool {
     #[cfg(target_os = "android")]
-    return false;
+    return cfg!(feature = "flutter")
+        && LocalConfig::get_option(keys::OPTION_TEXTURE_RENDER) != "N";
     #[cfg(target_os = "ios")]
     return false;
 
     #[cfg(target_os = "macos")]
     return cfg!(feature = "flutter")
-        && LocalConfig::get_option(keys::OPTION_TEXTURE_RENDER) == "Y";
+        && LocalConfig::get_option(keys::OPTION_TEXTURE_RENDER) != "N";
 
     #[cfg(target_os = "linux")]
     return cfg!(feature = "flutter")

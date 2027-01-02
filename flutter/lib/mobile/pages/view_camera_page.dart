@@ -128,6 +128,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
     super.dispose();
     gFFI.dialogManager.hideMobileActionsOverlay(store: false);
     gFFI.inputModel.listenToMouse(false);
+    await gFFI.textureModel.onViewCameraPageDispose(true);
     gFFI.imageModel.disposeImage();
     gFFI.cursorModel.disposeImages();
     await gFFI.invokeMethod("enable_soft_keyboard", true);
@@ -570,6 +571,42 @@ class ImagePaint extends StatelessWidget {
     final c = Provider.of<CanvasModel>(context);
     var s = c.scale;
     final adjust = c.getAdjustY();
+    if (m.useTextureRender) {
+      final rect = gFFI.ffiModel.rect;
+      final display = gFFI.ffiModel.pi.isSupportMultiDisplay
+          ? gFFI.ffiModel.pi.currentDisplay
+          : 0;
+      final textureId = gFFI.textureModel.getTextureId(display);
+      return Obx(() {
+        final tid = textureId.value;
+        if (tid != -1 && rect != null && rect.width > 0 && rect.height > 0) {
+          return SizedBox.expand(
+            child: Stack(
+              clipBehavior: Clip.hardEdge,
+              children: [
+                Positioned(
+                  left: c.x,
+                  top: c.y + adjust,
+                  width: rect.width * s,
+                  height: rect.height * s,
+                  child: RepaintBoundary(
+                    child: Texture(
+                      textureId: tid,
+                      filterQuality:
+                          s > 10.0 ? FilterQuality.high : FilterQuality.low,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+        return CustomPaint(
+          painter: ImagePainter(
+              image: m.image, x: c.x / s, y: (c.y + adjust) / s, scale: s),
+        );
+      });
+    }
     return CustomPaint(
       painter: ImagePainter(
           image: m.image, x: c.x / s, y: (c.y + adjust) / s, scale: s),

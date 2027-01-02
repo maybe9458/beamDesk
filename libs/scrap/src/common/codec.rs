@@ -5,8 +5,14 @@ use std::{
     time::Instant,
 };
 
+#[cfg(target_os = "android")]
+use crate::android_surface::{
+    android_surface_supports_codec, enable_android_surface_option, AndroidSurfaceDecoder,
+};
 #[cfg(feature = "hwcodec")]
 use crate::hwcodec::*;
+#[cfg(target_os = "macos")]
+use crate::macos_vt::{enable_macos_vt_option, MacosVtDecoder};
 #[cfg(feature = "mediacodec")]
 use crate::mediacodec::{MediaCodecDecoder, H264_DECODER_SUPPORT, H265_DECODER_SUPPORT};
 #[cfg(feature = "vram")]
@@ -112,6 +118,14 @@ pub struct Decoder {
     h264_vram: Option<VRamDecoder>,
     #[cfg(feature = "vram")]
     h265_vram: Option<VRamDecoder>,
+    #[cfg(target_os = "macos")]
+    h264_vt: Option<MacosVtDecoder>,
+    #[cfg(target_os = "macos")]
+    h265_vt: Option<MacosVtDecoder>,
+    #[cfg(target_os = "android")]
+    h264_android_surface: Option<AndroidSurfaceDecoder>,
+    #[cfg(target_os = "android")]
+    h265_android_surface: Option<AndroidSurfaceDecoder>,
     #[cfg(feature = "mediacodec")]
     h264_media_codec: MediaCodecDecoder,
     #[cfg(feature = "mediacodec")]
@@ -470,6 +484,21 @@ impl Decoder {
                 0
             };
         }
+        #[cfg(target_os = "macos")]
+        if enable_macos_vt_option() && _use_texture_render && _luid.unwrap_or_default() != 0 {
+            decoding.ability_h264 |= 1;
+            decoding.ability_h265 |= 1;
+        }
+        #[cfg(target_os = "android")]
+        if enable_android_surface_option() && _use_texture_render && _luid.unwrap_or_default() != 0
+        {
+            if android_surface_supports_codec(CodecFormat::H264) {
+                decoding.ability_h264 |= 1;
+            }
+            if android_surface_supports_codec(CodecFormat::H265) {
+                decoding.ability_h265 |= 1;
+            }
+        }
         #[cfg(feature = "mediacodec")]
         if enable_hwcodec_option() {
             decoding.ability_h264 =
@@ -505,6 +534,10 @@ impl Decoder {
         let (mut h264_ram, mut h265_ram) = (None, None);
         #[cfg(feature = "vram")]
         let (mut h264_vram, mut h265_vram) = (None, None);
+        #[cfg(target_os = "macos")]
+        let (mut h264_vt, mut h265_vt) = (None, None);
+        #[cfg(target_os = "android")]
+        let (mut h264_android_surface, mut h265_android_surface) = (None, None);
         #[cfg(feature = "mediacodec")]
         let (mut h264_media_codec, mut h265_media_codec) = (None, None);
         let mut valid = false;
@@ -544,6 +577,26 @@ impl Decoder {
                     }
                     valid = h264_vram.is_some();
                 }
+                #[cfg(target_os = "macos")]
+                if !valid && enable_macos_vt_option() && _luid.unwrap_or_default() != 0 {
+                    match MacosVtDecoder::new(format) {
+                        Ok(v) => h264_vt = Some(v),
+                        Err(e) => log::error!("create H264 macos vt decoder failed: {}", e),
+                    }
+                    valid = h264_vt.is_some();
+                }
+                #[cfg(target_os = "android")]
+                if !valid
+                    && enable_android_surface_option()
+                    && _luid.unwrap_or_default() != 0
+                    && android_surface_supports_codec(format)
+                {
+                    match AndroidSurfaceDecoder::new(format) {
+                        Ok(v) => h264_android_surface = Some(v),
+                        Err(e) => log::error!("create H264 android surface decoder failed: {}", e),
+                    }
+                    valid = h264_android_surface.is_some();
+                }
                 #[cfg(feature = "hwcodec")]
                 if !valid {
                     match HwRamDecoder::new(format) {
@@ -569,6 +622,26 @@ impl Decoder {
                         Err(e) => log::error!("create H265 vram decoder failed: {}", e),
                     }
                     valid = h265_vram.is_some();
+                }
+                #[cfg(target_os = "macos")]
+                if !valid && enable_macos_vt_option() && _luid.unwrap_or_default() != 0 {
+                    match MacosVtDecoder::new(format) {
+                        Ok(v) => h265_vt = Some(v),
+                        Err(e) => log::error!("create H265 macos vt decoder failed: {}", e),
+                    }
+                    valid = h265_vt.is_some();
+                }
+                #[cfg(target_os = "android")]
+                if !valid
+                    && enable_android_surface_option()
+                    && _luid.unwrap_or_default() != 0
+                    && android_surface_supports_codec(format)
+                {
+                    match AndroidSurfaceDecoder::new(format) {
+                        Ok(v) => h265_android_surface = Some(v),
+                        Err(e) => log::error!("create H265 android surface decoder failed: {}", e),
+                    }
+                    valid = h265_android_surface.is_some();
                 }
                 #[cfg(feature = "hwcodec")]
                 if !valid {
@@ -608,6 +681,14 @@ impl Decoder {
             h264_vram,
             #[cfg(feature = "vram")]
             h265_vram,
+            #[cfg(target_os = "macos")]
+            h264_vt,
+            #[cfg(target_os = "macos")]
+            h265_vt,
+            #[cfg(target_os = "android")]
+            h264_android_surface,
+            #[cfg(target_os = "android")]
+            h265_android_surface,
             #[cfg(feature = "mediacodec")]
             h264_media_codec,
             #[cfg(feature = "mediacodec")]
@@ -658,7 +739,12 @@ impl Decoder {
                     bail!("av1 decoder not available");
                 }
             }
-            #[cfg(any(feature = "hwcodec", feature = "vram"))]
+            #[cfg(any(
+                feature = "hwcodec",
+                feature = "vram",
+                target_os = "macos",
+                all(target_os = "android", not(feature = "mediacodec"))
+            ))]
             video_frame::Union::H264s(h264s) => {
                 *chroma = Some(Chroma::I420);
                 #[cfg(feature = "vram")]
@@ -666,13 +752,88 @@ impl Decoder {
                     *_pixelbuffer = false;
                     return Decoder::handle_vram_video_frame(decoder, h264s, _texture);
                 }
+                #[cfg(target_os = "macos")]
+                if let Some(decoder) = &mut self.h264_vt {
+                    match decoder.decode_frames(h264s) {
+                        Ok(Some(tex)) => {
+                            *_pixelbuffer = false;
+                            *_texture = tex;
+                            return Ok(true);
+                        }
+                        Ok(None) => {
+                            *_pixelbuffer = false;
+                            return Ok(false);
+                        }
+                        Err(e) => {
+                            log::warn!(
+                                "macOS VideoToolbox H264 decode failed, falling back to RAM decoder: {e}"
+                            );
+                            self.h264_vt = None;
+                            #[cfg(feature = "hwcodec")]
+                            if self.h264_ram.is_none() {
+                                match HwRamDecoder::new(CodecFormat::H264) {
+                                    Ok(v) => self.h264_ram = Some(v),
+                                    Err(err) => {
+                                        log::error!("create fallback H264 ram decoder failed: {err}");
+                                    }
+                                }
+                            }
+                            #[cfg(not(feature = "hwcodec"))]
+                            {
+                                self.valid = false;
+                                return Err(e);
+                            }
+                        }
+                    }
+                }
+                #[cfg(target_os = "android")]
+                if let Some(decoder) = &mut self.h264_android_surface {
+                    match decoder.decode_frames(h264s) {
+                        Ok(Some(tex)) => {
+                            *_pixelbuffer = false;
+                            *_texture = tex;
+                            return Ok(true);
+                        }
+                        Ok(None) => {
+                            *_pixelbuffer = false;
+                            return Ok(false);
+                        }
+                        Err(e) => {
+                            log::warn!(
+                                "Android MediaCodec Surface H264 decode failed, falling back to RAM decoder: {e}"
+                            );
+                            self.h264_android_surface = None;
+                            #[cfg(feature = "hwcodec")]
+                            if self.h264_ram.is_none() {
+                                match HwRamDecoder::new(CodecFormat::H264) {
+                                    Ok(v) => self.h264_ram = Some(v),
+                                    Err(err) => {
+                                        log::error!("create fallback H264 ram decoder failed: {err}");
+                                    }
+                                }
+                            }
+                            #[cfg(not(feature = "hwcodec"))]
+                            {
+                                self.valid = false;
+                                return Err(e);
+                            }
+                        }
+                    }
+                }
                 #[cfg(feature = "hwcodec")]
                 if let Some(decoder) = &mut self.h264_ram {
+                    *_pixelbuffer = true;
                     return Decoder::handle_hwram_video_frame(decoder, h264s, rgb, &mut self.i420);
                 }
+                self.valid = false;
                 Err(anyhow!("don't support h264!"))
             }
-            #[cfg(any(feature = "hwcodec", feature = "vram"))]
+            #[cfg(any(
+                feature = "hwcodec",
+                feature = "vram",
+                target_os = "macos",
+                all(target_os = "android", not(feature = "mediacodec"))
+            ))]
             video_frame::Union::H265s(h265s) => {
                 *chroma = Some(Chroma::I420);
                 #[cfg(feature = "vram")]
@@ -680,10 +841,80 @@ impl Decoder {
                     *_pixelbuffer = false;
                     return Decoder::handle_vram_video_frame(decoder, h265s, _texture);
                 }
+                #[cfg(target_os = "macos")]
+                if let Some(decoder) = &mut self.h265_vt {
+                    match decoder.decode_frames(h265s) {
+                        Ok(Some(tex)) => {
+                            *_pixelbuffer = false;
+                            *_texture = tex;
+                            return Ok(true);
+                        }
+                        Ok(None) => {
+                            *_pixelbuffer = false;
+                            return Ok(false);
+                        }
+                        Err(e) => {
+                            log::warn!(
+                                "macOS VideoToolbox H265 decode failed, falling back to RAM decoder: {e}"
+                            );
+                            self.h265_vt = None;
+                            #[cfg(feature = "hwcodec")]
+                            if self.h265_ram.is_none() {
+                                match HwRamDecoder::new(CodecFormat::H265) {
+                                    Ok(v) => self.h265_ram = Some(v),
+                                    Err(err) => {
+                                        log::error!("create fallback H265 ram decoder failed: {err}");
+                                    }
+                                }
+                            }
+                            #[cfg(not(feature = "hwcodec"))]
+                            {
+                                self.valid = false;
+                                return Err(e);
+                            }
+                        }
+                    }
+                }
+                #[cfg(target_os = "android")]
+                if let Some(decoder) = &mut self.h265_android_surface {
+                    match decoder.decode_frames(h265s) {
+                        Ok(Some(tex)) => {
+                            *_pixelbuffer = false;
+                            *_texture = tex;
+                            return Ok(true);
+                        }
+                        Ok(None) => {
+                            *_pixelbuffer = false;
+                            return Ok(false);
+                        }
+                        Err(e) => {
+                            log::warn!(
+                                "Android MediaCodec Surface H265 decode failed, falling back to RAM decoder: {e}"
+                            );
+                            self.h265_android_surface = None;
+                            #[cfg(feature = "hwcodec")]
+                            if self.h265_ram.is_none() {
+                                match HwRamDecoder::new(CodecFormat::H265) {
+                                    Ok(v) => self.h265_ram = Some(v),
+                                    Err(err) => {
+                                        log::error!("create fallback H265 ram decoder failed: {err}");
+                                    }
+                                }
+                            }
+                            #[cfg(not(feature = "hwcodec"))]
+                            {
+                                self.valid = false;
+                                return Err(e);
+                            }
+                        }
+                    }
+                }
                 #[cfg(feature = "hwcodec")]
                 if let Some(decoder) = &mut self.h265_ram {
+                    *_pixelbuffer = true;
                     return Decoder::handle_hwram_video_frame(decoder, h265s, rgb, &mut self.i420);
                 }
+                self.valid = false;
                 Err(anyhow!("don't support h265!"))
             }
             #[cfg(feature = "mediacodec")]
