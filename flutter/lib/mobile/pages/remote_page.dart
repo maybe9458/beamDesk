@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
+import 'package:flutter_hbb/common/widgets/annotation_overlay.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
@@ -110,6 +111,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final FocusNode _physicalFocusNode = FocusNode();
   var _showEdit = false; // use soft keyboard
   var _showLandscapeKeyboard = false;
+  LandscapeKeyboardPosition _landscapeKeyboardPosition =
+      LandscapeKeyboardPosition.bottom;
 
   Worker? _waylandKeyboardGateWorker;
   bool _waylandKeyboardGateInitialized = false;
@@ -132,6 +135,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    CursorSizeState.load();
+    _landscapeKeyboardPosition = parseLandscapeKeyboardPosition(
+        bind.mainGetLocalOption(key: kOptionLandscapeKeyboardPosition));
     gFFI.ffiModel.updateEventListener(sessionId, widget.id);
     gFFI.start(
       widget.id,
@@ -849,32 +855,97 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         )
                       : const SizedBox.shrink()),
                 ),
-              if (showLandscapeKb)
+              if (isLandscape &&
+                  !_showGestureHelp &&
+                  !keyboardIsVisible &&
+                  !showLandscapeKb &&
+                  _showBar &&
+                  _showBarRightClick(Provider.of<FfiModel>(context)))
                 Positioned(
-                  left: 0,
                   right: 0,
-                  bottom: 0,
-                  child: SafeArea(
-                    top: false,
-                    child: LandscapeVirtualKeyboard(
-                      inputModel: inputModel,
-                      peerPlatform: gFFI.ffiModel.pi.platform,
-                      onCommitText: (text) {
-                        if (inputModel.keyboardInputAllowed &&
-                            text.isNotEmpty) {
-                          bind.sessionInputString(
-                              sessionId: sessionId, value: text);
-                        }
-                      },
-                      onSwitchToSystemIme: _openSystemKeyboard,
-                      onClose: () =>
-                          setState(() => _showLandscapeKeyboard = false),
-                    ),
-                  ),
+                  top: 0,
+                  child: Obx(() => gFFI.ffiModel.pi.displays.isNotEmpty &&
+                          gFFI.ffiModel.waitForFirstImage.isFalse
+                      ? SafeArea(
+                          left: false,
+                          bottom: false,
+                          child: Padding(
+                            padding: const EdgeInsets.only(right: 12, top: 12),
+                            child: _buildBarRightClickButton(
+                              large: true,
+                              floating: true,
+                            ),
+                          ),
+                        )
+                      : const SizedBox.shrink()),
                 ),
+              if (showLandscapeKb) _buildLandscapeKeyboardOverlay(context),
             ],
           )),
     );
+  }
+
+  void _setLandscapeKeyboardPosition(LandscapeKeyboardPosition position) {
+    if (_landscapeKeyboardPosition == position) return;
+    setState(() => _landscapeKeyboardPosition = position);
+    bind.mainSetLocalOption(
+        key: kOptionLandscapeKeyboardPosition, value: position.name);
+  }
+
+  Widget _buildLandscapeKeyboardOverlay(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    final availWidth =
+        (mq.size.width - mq.padding.horizontal).clamp(320.0, mq.size.width);
+    final sideWidth = (availWidth * 0.56).clamp(360.0, availWidth);
+    final keyboard = LandscapeVirtualKeyboard(
+      inputModel: inputModel,
+      peerPlatform: gFFI.ffiModel.pi.platform,
+      position: _landscapeKeyboardPosition,
+      onPositionChanged: _setLandscapeKeyboardPosition,
+      onCommitText: (text) {
+        if (inputModel.keyboardInputAllowed && text.isNotEmpty) {
+          bind.sessionInputString(sessionId: sessionId, value: text);
+        }
+      },
+      onSwitchToSystemIme: _openSystemKeyboard,
+      onClose: () => setState(() => _showLandscapeKeyboard = false),
+    );
+    switch (_landscapeKeyboardPosition) {
+      case LandscapeKeyboardPosition.top:
+        return Positioned(
+          left: 0,
+          right: 0,
+          top: 0,
+          child: SafeArea(bottom: false, child: keyboard),
+        );
+      case LandscapeKeyboardPosition.left:
+        return Positioned(
+          left: 0,
+          bottom: 0,
+          child: SafeArea(
+            top: false,
+            right: false,
+            child: SizedBox(width: sideWidth, child: keyboard),
+          ),
+        );
+      case LandscapeKeyboardPosition.right:
+        return Positioned(
+          right: 0,
+          bottom: 0,
+          child: SafeArea(
+            top: false,
+            left: false,
+            child: SizedBox(width: sideWidth, child: keyboard),
+          ),
+        );
+      case LandscapeKeyboardPosition.bottom:
+        return Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: SafeArea(top: false, child: keyboard),
+        );
+    }
   }
 
   bool _handleLocalKeyEvent(KeyEvent event) => handleMobileLocalKeyEvent(event,
@@ -903,9 +974,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       !ffiModel.isPeerAndroid &&
       !ffiModel.touchMode;
 
-  Widget _buildBarRightClickButton({bool large = false}) {
+  Widget _buildBarRightClickButton({bool large = false, bool floating = false}) {
     return MobileBarRightClickButton(
       large: large,
+      floating: floating,
       onSyncCursor: () => gFFI.cursorModel.syncCursorPosition(),
       onRightDown: () => gFFI.inputModel.tapDown(MouseButtons.right),
       onRightUp: () => gFFI.inputModel.tapUp(MouseButtons.right),
@@ -970,6 +1042,58 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     size: 21,
                     color: active ? MyTheme.accent : Colors.white,
                   ),
+                ),
+              );
+            }),
+          if (!isWeb && !isWebDesktop)
+            Obx(() {
+              final ctrl = AnnotationSessionState.find(widget.id);
+              final active = ctrl.active.value;
+              final peerActive = ctrl.peerActive.value && !active;
+              return IconButton(
+                key: const Key('mobile-toolbar-annotate-btn'),
+                tooltip: translate('Annotate'),
+                onPressed: () {
+                  setState(() => _showEdit = false);
+                  ctrl.setActive(
+                    !active,
+                    (json) => bind.sessionSendAnnotation(
+                        sessionId: sessionId, json: json),
+                  );
+                },
+                icon: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Container(
+                      width: 30,
+                      height: 30,
+                      decoration: active
+                          ? BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(8),
+                            )
+                          : null,
+                      alignment: Alignment.center,
+                      child: Icon(
+                        Icons.draw_rounded,
+                        size: 20,
+                        color: active ? MyTheme.accent : Colors.white,
+                      ),
+                    ),
+                    if (peerActive)
+                      Positioned(
+                        right: -1,
+                        top: -1,
+                        child: Container(
+                          width: 8,
+                          height: 8,
+                          decoration: const BoxDecoration(
+                            color: Color(0xFF22C55E),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               );
             }),
@@ -1060,11 +1184,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (_showBarRightClick(ffiModel))
-                          Padding(
-                            padding: const EdgeInsets.only(top: 6, bottom: 2),
-                            child: _buildBarRightClickButton(large: true),
-                          ),
                         Obx(() => IconButton(
                               color: Colors.white,
                               icon: const Icon(Icons.chevron_left),
@@ -1249,6 +1368,24 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               ));
             }
           }
+          if (!isWeb) {
+            final annotationCtrl = AnnotationSessionState.find(widget.id);
+            paints.add(
+              AnnotationCanvasOverlay(
+                peerId: widget.id,
+                ffi: gFFI,
+                controller: annotationCtrl,
+                isMobileLayout: true,
+                onTextInputFocusChanged: () {
+                  if (isAndroid) {
+                    final typing =
+                        annotationCtrl.pendingTextScreenPos.value != null;
+                    gFFI.invokeMethod("enable_soft_keyboard", typing);
+                  }
+                },
+              ),
+            );
+          }
           return paints;
         }()));
   }
@@ -1262,6 +1399,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       if (ffiModel.keyboard || cursor) {
         paints.add(CursorPaint(widget.id));
       }
+    }
+    if (!isWeb) {
+      paints.add(
+        AnnotationCanvasOverlay(
+          peerId: widget.id,
+          ffi: gFFI,
+          controller: AnnotationSessionState.find(widget.id),
+        ),
+      );
     }
     return Container(
         color: MyTheme.canvasColor, child: Stack(children: paints));
@@ -1321,6 +1467,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           .asMap()
           .entries
           .map((e) => PopupMenuItem<int>(
+              enabled: e.value.onPressed != null,
               child: e.value.getChild(),
               value: e.key + mobileActionMenus.length))
           .toList(),
@@ -1855,23 +2002,39 @@ class CursorPaint extends StatelessWidget {
     if (image == null) {
       return Offstage();
     }
+    final cursorImage = image;
 
-    final minSize = 12.0;
-    double mins =
-        minSize / (image.width > image.height ? image.width : image.height);
-    double factor = 1.0;
-    if (s < mins) {
-      factor = s / mins;
-    }
-    final s2 = s < mins ? mins : s;
-    final adjust = c.getAdjustY();
-    return CustomPaint(
-      painter: ImagePainter(
-          image: image,
-          x: (m.x - hotx) * factor + c.x / s2,
-          y: (m.y - hoty) * factor + (c.y + adjust) / s2,
-          scale: s2),
-    );
+    return Obx(() {
+      final sizeFactor = CursorSizeState.scaleFactor();
+      final minSize = 12.0;
+      double mins = minSize /
+          (cursorImage.width > cursorImage.height
+              ? cursorImage.width
+              : cursorImage.height);
+      double factor = 1.0;
+      if (s < mins) {
+        factor = s / mins;
+      }
+      final s2 = s < mins ? mins : s;
+      final adjust = c.getAdjustY();
+      if (sizeFactor == 1.0) {
+        return CustomPaint(
+          painter: ImagePainter(
+              image: cursorImage,
+              x: (m.x - hotx) * factor + c.x / s2,
+              y: (m.y - hoty) * factor + (c.y + adjust) / s2,
+              scale: s2),
+        );
+      }
+      final effectiveScale = s2 * sizeFactor;
+      return CustomPaint(
+        painter: ImagePainter(
+            image: cursorImage,
+            x: (m.x * s + c.x) / effectiveScale - hotx,
+            y: (m.y * s + c.y + adjust) / effectiveScale - hoty,
+            scale: effectiveScale),
+      );
+    });
   }
 }
 

@@ -12,6 +12,7 @@ class MobileBarRightClickButton extends StatefulWidget {
   final Future<void> Function() onRightDown;
   final Future<void> Function() onRightUp;
   final bool large;
+  final bool floating;
   final String? tooltip;
 
   const MobileBarRightClickButton({
@@ -20,6 +21,7 @@ class MobileBarRightClickButton extends StatefulWidget {
     required this.onRightDown,
     required this.onRightUp,
     this.large = false,
+    this.floating = false,
     this.tooltip,
   });
 
@@ -104,9 +106,14 @@ class _MobileBarRightClickButtonState extends State<MobileBarRightClickButton> {
     final pillSize = widget.large ? 36.0 : 30.0;
     final iconSize = widget.large ? 22.0 : 19.0;
     final fg = _pressed ? MyTheme.accent : Colors.white;
-    final bg = _pressed ? Colors.white : Colors.white.withOpacity(0.18);
-    final borderColor =
-        _pressed ? Colors.white : Colors.white.withOpacity(0.8);
+    final bg = _pressed
+        ? Colors.white
+        : (widget.floating
+            ? MyTheme.accent.withOpacity(0.88)
+            : Colors.white.withOpacity(0.18));
+    final borderColor = _pressed
+        ? (widget.floating ? MyTheme.accent : Colors.white)
+        : Colors.white.withOpacity(widget.floating ? 0.85 : 0.8);
 
     final button = Listener(
       behavior: HitTestBehavior.opaque,
@@ -127,6 +134,15 @@ class _MobileBarRightClickButtonState extends State<MobileBarRightClickButton> {
                 color: bg,
                 borderRadius: BorderRadius.circular(widget.large ? 10 : 8),
                 border: Border.all(color: borderColor, width: 1.4),
+                boxShadow: widget.floating
+                    ? const [
+                        BoxShadow(
+                          color: Color(0x40000000),
+                          blurRadius: 8,
+                          offset: Offset(0, 2),
+                        ),
+                      ]
+                    : null,
               ),
               alignment: Alignment.center,
               child: CustomPaint(

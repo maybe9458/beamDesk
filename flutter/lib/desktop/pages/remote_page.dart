@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 
 import '../../consts.dart';
+import '../../common/widgets/annotation_overlay.dart';
 import '../../common/widgets/overlay.dart';
 import '../../common/widgets/remote_input.dart';
 import '../../common.dart';
@@ -177,6 +178,7 @@ class _RemotePageState extends State<RemotePage>
   @override
   void initState() {
     super.initState();
+    CursorSizeState.load();
     _ffi = FFI(widget.sessionId);
     if (isMacOS) {
       // SchedulerBinding.instance.lifecycleState is null in the first connection in a new window.
@@ -396,9 +398,13 @@ class _RemotePageState extends State<RemotePage>
         _macOSLifecycleState == AppLifecycleState.resumed;
     // Input stays pointer-gated except for focused fullscreen recovery, which
     // compensates when macOS omits PointerEnter during a Space switch.
+    final annotationTyping =
+        AnnotationSessionState.find(widget.id).pendingTextScreenPos.value !=
+            null;
     final shouldFocus = lifecycleAllowsInput &&
         _isMacOSKeyboardContextActive &&
         !_macOSInputSuppressed &&
+        !annotationTyping &&
         _blockableOverlayState.middleBlocked.isFalse &&
         _cursorOverImage.value &&
         !_macOSLocalFocusLost;
@@ -1051,6 +1057,25 @@ class _RemotePageState extends State<RemotePage>
             QualityMonitor(_ffi.qualityMonitorModel), null, null),
       ),
     );
+    if (!isWeb && _ffi.connType == ConnType.defaultConn) {
+      paints.add(
+        AnnotationCanvasOverlay(
+          peerId: widget.id,
+          ffi: _ffi,
+          controller: AnnotationSessionState.find(widget.id),
+          onTextInputFocusChanged: () {
+            if (isMacOS) {
+              _syncMacOSKeyboardGrab();
+            } else if (AnnotationSessionState.find(widget.id)
+                    .pendingTextScreenPos
+                    .value !=
+                null) {
+              _rawKeyFocusNode.unfocus();
+            }
+          },
+        ),
+      );
+    }
     return Stack(
       children: paints,
     );
@@ -1166,13 +1191,14 @@ class _ImagePaintState extends State<ImagePaint> {
     bool isViewOriginal() => c.viewStyle.style == kRemoteViewStyleOriginal;
 
     mouseRegion({child}) => Obx(() {
+          final cursorSize = CursorSizeState.current.value;
+          final sizeFactor = CursorSizeState.scaleFactor(cursorSize);
           double getCursorScale() {
             var c = Provider.of<CanvasModel>(context);
-            if (isDesktop) {
-              return _getDesktopCursorScale(c, dpr);
-            } else {
-              return zoomCursor.value || isViewOriginal() ? s : 1.0;
-            }
+            final baseScale = isDesktop
+                ? _getDesktopCursorScale(c, dpr)
+                : (zoomCursor.value || isViewOriginal() ? s : 1.0);
+            return baseScale * sizeFactor;
           }
 
           return MouseRegion(
@@ -1193,7 +1219,7 @@ class _ImagePaintState extends State<ImagePaint> {
                                       _firstEnterImage.value = true;
                                     }
                                     return _buildCustomCursor(
-                                        context, getCursorScale());
+                                        context, getCursorScale(), cursorSize);
                                   }
                                 }())
                               : _buildDisabledCursor(context, getCursorScale())
@@ -1387,11 +1413,14 @@ class _ImagePaintState extends State<ImagePaint> {
     );
   }
 
-  MouseCursor _buildCustomCursor(BuildContext context, double scale) {
+  MouseCursor _buildCustomCursor(
+      BuildContext context, double scale, String cursorSize) {
     final cursor = Provider.of<CursorModel>(context);
-    final systemCursor = standardSystemCursorForId(cursor.id);
-    if (systemCursor != null) {
-      return systemCursor;
+    if (cursorSize == kCursorSizeNormal) {
+      final systemCursor = standardSystemCursorForId(cursor.id);
+      if (systemCursor != null) {
+        return systemCursor;
+      }
     }
     final cache = cursor.cache ?? preDefaultCursor.cache;
     return buildCursorOfCache(cursor, scale, cache);
@@ -1538,23 +1567,31 @@ class CursorPaint extends StatelessWidget {
       }
     }
 
-    double x = (m.x - hotx) * c.scale + cx;
-    double y = (m.y - hoty) * c.scale + cy;
-    double scale = 1.0;
-    final isViewOriginal = c.viewStyle.style == kRemoteViewStyleOriginal;
-    if (zoomCursor.value || isViewOriginal) {
-      x = m.x - hotx + cx / c.scale;
-      y = m.y - hoty + cy / c.scale;
-      scale = c.scale;
-    }
+    return Obx(() {
+      final sizeFactor = CursorSizeState.scaleFactor();
+      double x = (m.x - hotx) * c.scale + cx;
+      double y = (m.y - hoty) * c.scale + cy;
+      double scale = 1.0;
+      final isViewOriginal = c.viewStyle.style == kRemoteViewStyleOriginal;
+      if (zoomCursor.value || isViewOriginal) {
+        x = m.x - hotx + cx / c.scale;
+        y = m.y - hoty + cy / c.scale;
+        scale = c.scale;
+      }
+      if (sizeFactor != 1.0) {
+        scale *= sizeFactor;
+        x = (m.x * c.scale + cx) / scale - hotx;
+        y = (m.y * c.scale + cy) / scale - hoty;
+      }
 
-    return CustomPaint(
-      painter: ImagePainter(
-        image: m.image ?? preDefaultCursor.image,
-        x: x,
-        y: y,
-        scale: scale,
-      ),
-    );
+      return CustomPaint(
+        painter: ImagePainter(
+          image: m.image ?? preDefaultCursor.image,
+          x: x,
+          y: y,
+          scale: scale,
+        ),
+      );
+    });
   }
 }

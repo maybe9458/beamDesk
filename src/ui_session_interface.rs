@@ -685,6 +685,19 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn input_os_password(&self, pass: String, activate: bool) {
+        if !pass.is_empty() {
+            let use_os_login = self
+                .lc
+                .read()
+                .unwrap()
+                .peer_info
+                .as_ref()
+                .map_or(false, crate::client::is_peer_handling_os_login);
+            if use_os_login {
+                crate::client::send_os_login(pass, self.clone());
+                return;
+            }
+        }
         input_os_password(pass, activate, self.clone());
     }
 
@@ -790,6 +803,21 @@ impl<T: InvokeUiSession> Session<T> {
         let mut msg_out = Message::new();
         msg_out.set_misc(misc);
         self.send(Data::Message(msg_out));
+    }
+
+    pub fn send_annotation(&self, json: String) {
+        match crate::annotation::AnnotationCommand::from_json(&json) {
+            Ok(cmd) => {
+                let mut misc = Misc::new();
+                misc.set_annotation(cmd.to_proto());
+                let mut msg_out = Message::new();
+                msg_out.set_misc(misc);
+                self.send(Data::Message(msg_out));
+            }
+            Err(e) => {
+                log::warn!("Invalid annotation json: {}", e);
+            }
+        }
     }
 
     // Terminal methods
@@ -1720,6 +1748,8 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn update_transfer_list(&self);
     fn load_last_job(&self, cnt: i32, job_json: &str, auto_start: bool);
     fn on_remote_drop_files(&self, _files_json: String) {}
+
+    fn on_annotation(&self, _json: String) {}
     fn update_folder_files(
         &self,
         id: i32,
@@ -1738,6 +1768,7 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
         is_identical: bool,
     );
     fn update_block_input_state(&self, on: bool);
+    fn update_screen_lock_state(&self, _locked: Option<bool>) {}
     fn job_progress(&self, id: i32, file_num: i32, speed: f64, finished_size: f64);
     fn adapt_size(&self);
     fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb);

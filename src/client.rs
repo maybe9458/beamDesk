@@ -4229,30 +4229,38 @@ fn _input_os_password(p: String, activate: bool, interface: impl Interface) {
     interface.send(Data::Message(msg_out));
 }
 
-/// Auto Login. A peer that can check for its logon or lock screen gets the password and types it
-/// itself, only if it is there right then. Keys typed from here land in whatever has focus if the
-/// screen is not locked by the time they arrive.
+pub fn send_os_login(p: String, interface: impl Interface) {
+    if p.is_empty() {
+        return;
+    }
+    let mut msg_out = Message::new();
+    msg_out.set_os_login(OSLogin {
+        password: p,
+        ..Default::default()
+    });
+    interface.send(Data::Message(msg_out));
+}
+
+/// Auto Login. A peer that can check for its logon or lock screen gets the password and wakes
+/// and types it itself, only if it is there right then.
 pub fn auto_login(p: String, pi: &PeerInfo, interface: impl Interface) {
     if !is_peer_handling_os_login(pi) {
         input_os_password(p, true, interface);
         return;
     }
-    std::thread::spawn(move || {
-        activate_os(&interface, true);
-        std::thread::sleep(Duration::from_millis(1200));
-        let mut msg_out = Message::new();
-        msg_out.set_os_login(OSLogin {
-            password: p,
-            ..Default::default()
-        });
-        interface.send(Data::Message(msg_out));
-    });
+    send_os_login(p, interface);
 }
 
-/// Windows and macOS peers from the 1.5.1 release handle `os_login`.
-fn is_peer_handling_os_login(pi: &PeerInfo) -> bool {
-    (pi.platform == crate::common::PLATFORM_WINDOWS || pi.platform == crate::common::PLATFORM_MACOS)
-        && hbb_common::get_version_number(&pi.version) >= hbb_common::get_version_number("1.5.1")
+/// Windows and macOS peers from 1.5.1 and Linux peers from 2.1.6 handle `os_login`.
+pub fn is_peer_handling_os_login(pi: &PeerInfo) -> bool {
+    let ver = hbb_common::get_version_number(&pi.version);
+    match pi.platform.as_str() {
+        crate::common::PLATFORM_WINDOWS | crate::common::PLATFORM_MACOS => {
+            ver >= hbb_common::get_version_number("1.5.1")
+        }
+        crate::common::PLATFORM_LINUX => ver >= hbb_common::get_version_number("2.1.6"),
+        _ => false,
+    }
 }
 
 #[derive(Copy, Clone)]
@@ -5812,5 +5820,88 @@ mod high_60fps_tests {
     #[test]
     fn high_60fps_caps_to_100_quality_and_30_fps_when_restricted() {
         assert_eq!(high_60fps_params(false), (100, 30));
+    }
+}
+
+#[cfg(test)]
+mod os_login_tests {
+    use super::{
+        auto_login, is_peer_handling_os_login, Data, Interface, LoginConfigHandler, Stream,
+    };
+    use crate::common::{PLATFORM_ANDROID, PLATFORM_LINUX, PLATFORM_MACOS, PLATFORM_WINDOWS};
+    use base::message_proto::{message, Hash, PeerInfo, TestDelay, WindowsSession};
+    use async_trait::async_trait;
+    use std::sync::{Arc, Mutex, RwLock};
+
+    #[derive(Clone, Default)]
+    struct CaptureInterface(Arc<Mutex<Vec<Data>>>);
+
+    #[async_trait]
+    impl Interface for CaptureInterface {
+        fn send(&self, data: Data) {
+            self.0.lock().unwrap().push(data);
+        }
+        fn msgbox(&self, _msgtype: &str, _title: &str, _text: &str, _link: &str) {}
+        fn handle_login_error(&self, _err: &str) -> bool {
+            false
+        }
+        fn handle_peer_info(&self, _pi: PeerInfo) {}
+        fn set_multiple_windows_session(&self, _sessions: Vec<WindowsSession>) {}
+        async fn handle_hash(
+            &self,
+            _pass: &str,
+            _hash: Hash,
+            _trust: &mut crate::trusted_devices::client::Session,
+            _peer: &mut Stream,
+        ) -> bool {
+            false
+        }
+        async fn handle_login_from_ui(
+            &self,
+            _os_username: String,
+            _os_password: String,
+            _password: String,
+            _remember: bool,
+            _trust: &mut crate::trusted_devices::client::Session,
+            _peer: &mut Stream,
+        ) {
+        }
+        async fn handle_test_delay(&self, _t: TestDelay, _peer: &mut Stream) {}
+        fn get_lch(&self) -> Arc<RwLock<LoginConfigHandler>> {
+            unimplemented!()
+        }
+    }
+
+    fn peer(platform: &str, version: &str) -> PeerInfo {
+        PeerInfo {
+            platform: platform.into(),
+            version: version.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn detects_peers_handling_os_login() {
+        assert!(is_peer_handling_os_login(&peer(PLATFORM_MACOS, "2.1.6")));
+        assert!(is_peer_handling_os_login(&peer(PLATFORM_WINDOWS, "1.5.1")));
+        assert!(is_peer_handling_os_login(&peer(PLATFORM_LINUX, "2.1.6")));
+        assert!(!is_peer_handling_os_login(&peer(PLATFORM_LINUX, "2.1.5")));
+        assert!(!is_peer_handling_os_login(&peer(PLATFORM_MACOS, "1.5.0")));
+        assert!(!is_peer_handling_os_login(&peer(PLATFORM_ANDROID, "2.1.6")));
+    }
+
+    #[test]
+    fn auto_login_sends_only_os_login_without_mouse_click_for_supported_peer() {
+        let cap = CaptureInterface::default();
+        auto_login("secret".into(), &peer(PLATFORM_MACOS, "2.1.6"), cap.clone());
+        let msgs = cap.0.lock().unwrap();
+        assert_eq!(msgs.len(), 1);
+        match &msgs[0] {
+            Data::Message(msg) => match &msg.union {
+                Some(message::Union::OsLogin(login)) => assert_eq!(login.password, "secret"),
+                other => panic!("expected OsLogin, got {:?}", other),
+            },
+            _ => panic!("expected Data::Message"),
+        }
     }
 }

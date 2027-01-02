@@ -190,4 +190,80 @@ void main() {
     await tester.pump();
     expect(input.events.last.name, 'VK_7');
   });
+
+  test('parseLandscapeKeyboardPosition defaults invalid values to bottom', () {
+    expect(parseLandscapeKeyboardPosition(null),
+        LandscapeKeyboardPosition.bottom);
+    expect(
+        parseLandscapeKeyboardPosition(''), LandscapeKeyboardPosition.bottom);
+    expect(parseLandscapeKeyboardPosition('center'),
+        LandscapeKeyboardPosition.bottom);
+    expect(
+        parseLandscapeKeyboardPosition('top'), LandscapeKeyboardPosition.top);
+    expect(
+        parseLandscapeKeyboardPosition('left'), LandscapeKeyboardPosition.left);
+    expect(parseLandscapeKeyboardPosition('right'),
+        LandscapeKeyboardPosition.right);
+  });
+
+  testWidgets('landscape virtual keyboard switches top/bottom/left/right dock',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 360);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final input = _RecordingInputModel();
+    var pos = LandscapeKeyboardPosition.bottom;
+
+    await tester.pumpWidget(MaterialApp(
+      home: StatefulBuilder(
+        builder: (context, setState) {
+          final isSide = pos == LandscapeKeyboardPosition.left ||
+              pos == LandscapeKeyboardPosition.right;
+          return Scaffold(
+            body: Align(
+              alignment: pos == LandscapeKeyboardPosition.top
+                  ? Alignment.topCenter
+                  : (pos == LandscapeKeyboardPosition.left
+                      ? Alignment.bottomLeft
+                      : (pos == LandscapeKeyboardPosition.right
+                          ? Alignment.bottomRight
+                          : Alignment.bottomCenter)),
+              child: SizedBox(
+                width: isSide ? 448 : 800,
+                child: LandscapeVirtualKeyboard(
+                  inputModel: input,
+                  peerPlatform: kPeerPlatformMacOS,
+                  pinyinEngine: engine,
+                  position: pos,
+                  onPositionChanged: (next) => setState(() => pos = next),
+                  onCommitText: (_) {},
+                  onSwitchToSystemIme: () {},
+                  onClose: () {},
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    ));
+
+    await tester.tap(find.text('上'));
+    await tester.pump();
+    expect(pos, LandscapeKeyboardPosition.top);
+
+    await tester.tap(find.text('左'));
+    await tester.pump();
+    expect(pos, LandscapeKeyboardPosition.left);
+    expect(tester.getSize(find.byType(LandscapeVirtualKeyboard)).width, 448);
+
+    await tester.tap(find.text('右'));
+    await tester.pump();
+    expect(pos, LandscapeKeyboardPosition.right);
+
+    await tester.tap(find.text('下'));
+    await tester.pump();
+    expect(pos, LandscapeKeyboardPosition.bottom);
+    expect(tester.getSize(find.byType(LandscapeVirtualKeyboard)).width, 800);
+  });
 }

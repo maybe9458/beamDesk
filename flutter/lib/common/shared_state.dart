@@ -1,4 +1,6 @@
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/annotation_overlay.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 
 import '../consts.dart';
@@ -339,9 +341,143 @@ class UnreadChatCountState {
   static RxInt find(String id) => Get.find<RxInt>(tag: tag(id));
 }
 
+class CursorSizeState {
+  static final RxString current = kCursorSizeNormal.obs;
+
+  static String normalize(String? value) {
+    switch (value) {
+      case kCursorSizeSmall:
+      case kCursorSizeLarge:
+        return value!;
+      default:
+        return kCursorSizeNormal;
+    }
+  }
+
+  static double scaleFactor([String? value]) {
+    switch (value ?? current.value) {
+      case kCursorSizeSmall:
+        return 0.75;
+      case kCursorSizeLarge:
+        return 1.5;
+      default:
+        return 1.0;
+    }
+  }
+
+  static void load() {
+    current.value =
+        normalize(bind.mainGetLocalOption(key: kOptionCursorSize));
+  }
+
+  static Future<void> set(String value) async {
+    final normalized = normalize(value);
+    current.value = normalized;
+    await bind.mainSetLocalOption(
+        key: kOptionCursorSize, value: normalized);
+  }
+}
+
+class PeerScreenLockState {
+  static String tag(String id) => 'peer_screen_lock_$id';
+
+  static void init(String id) {
+    final key = tag(id);
+    if (!Get.isRegistered<RxString>(tag: key)) {
+      final RxString state = ''.obs;
+      Get.put<RxString>(state, tag: key);
+    } else {
+      Get.find<RxString>(tag: key).value = '';
+    }
+  }
+
+  static void delete(String id) {
+    final key = tag(id);
+    if (Get.isRegistered<RxString>(tag: key)) {
+      Get.delete<RxString>(tag: key);
+    }
+  }
+
+  static RxString find(String id) => Get.find<RxString>(tag: tag(id));
+
+  static bool isUnlocked(String id) {
+    final key = tag(id);
+    return Get.isRegistered<RxString>(tag: key) &&
+        Get.find<RxString>(tag: key).value == 'unlocked';
+  }
+}
+
+class AnnotationSessionState {
+  static String tag(String id) => 'annotation_session_$id';
+
+  static AnnotationSessionController init(String id) {
+    final key = tag(id);
+    if (!Get.isRegistered<AnnotationSessionController>(tag: key)) {
+      final ctrl = AnnotationSessionController();
+      Get.put<AnnotationSessionController>(ctrl, tag: key);
+      return ctrl;
+    }
+    return Get.find<AnnotationSessionController>(tag: key);
+  }
+
+  static void delete(String id) {
+    final key = tag(id);
+    if (Get.isRegistered<AnnotationSessionController>(tag: key)) {
+      final ctrl = Get.find<AnnotationSessionController>(tag: key);
+      ctrl.dispose();
+      Get.delete<AnnotationSessionController>(tag: key);
+    }
+  }
+
+  static AnnotationSessionController find(String id) {
+    final key = tag(id);
+    if (!Get.isRegistered<AnnotationSessionController>(tag: key)) {
+      return init(id);
+    }
+    return Get.find<AnnotationSessionController>(tag: key);
+  }
+}
+
+class HostAnnotationTextRequest {
+  final int connId;
+  final int display;
+  final double x;
+  final double y;
+  final int color;
+
+  const HostAnnotationTextRequest({
+    required this.connId,
+    required this.display,
+    required this.x,
+    required this.y,
+    required this.color,
+  });
+}
+
+class HostAnnotationState {
+  static final RxMap<int, bool> toolbarExpandedByConn = <int, bool>{}.obs;
+  static final Rx<HostAnnotationTextRequest?> pendingTextRequest =
+      Rx<HostAnnotationTextRequest?>(null);
+
+  static bool isExpanded(int connId) => toolbarExpandedByConn[connId] == true;
+
+  static void updateToolbarState(int connId, bool visible, bool expanded) {
+    toolbarExpandedByConn[connId] = visible && expanded;
+  }
+
+  static void removeConn(int connId) {
+    toolbarExpandedByConn.remove(connId);
+    if (pendingTextRequest.value?.connId == connId) {
+      pendingTextRequest.value = null;
+    }
+  }
+}
+
 initSharedStates(String id) {
   PrivacyModeState.init(id);
   BlockInputState.init(id);
+  PeerScreenLockState.init(id);
+  AnnotationSessionState.init(id);
   CurrentDisplayState.init(id);
   KeyboardEnabledState.init(id);
   ShowRemoteCursorState.init(id);
@@ -356,6 +492,8 @@ initSharedStates(String id) {
 removeSharedStates(String id) {
   PrivacyModeState.delete(id);
   BlockInputState.delete(id);
+  PeerScreenLockState.delete(id);
+  AnnotationSessionState.delete(id);
   CurrentDisplayState.delete(id);
   ShowRemoteCursorState.delete(id);
   ShowRemoteCursorLockState.delete(id);

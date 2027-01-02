@@ -1,7 +1,13 @@
 use super::{
-    server::{Ripple, EVENT_PROXY},
-    win_linux::{create_font_face, draw_text},
+    server::{get_display_rects, send_feedback, Ripple, EVENT_PROXY},
+    win_linux::{
+        canvas_point_to_display_norm, draw_annotations, draw_host_toolbar, draw_text, FontSet,
+    },
     Cursor, CustomEvent,
+};
+use crate::annotation::{
+    AnnotationAction, AnnotationCommand, AnnotationKind, AnnotationRole, AnnotationStore,
+    HostDraftState, HostTool, HostToolbarState, ToolbarHit, WhiteboardFeedback,
 };
 use hbb_common::{bail, log, tokio::sync::mpsc::unbounded_channel, ResultType};
 use softbuffer::{Context, Surface};
@@ -13,15 +19,15 @@ use std::{
     time::Instant,
 };
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, PixmapMut, Stroke, Transform};
-use ttf_parser::Face;
 use winit::raw_window_handle::{
     DisplayHandle, HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
 };
 use winit::{
     application::ApplicationHandler,
     dpi::{PhysicalPosition, PhysicalSize},
-    event::WindowEvent,
+    event::{ElementState, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
+    keyboard::{KeyCode, PhysicalKey},
     platform::x11::{WindowAttributesExtX11, WindowType},
     window::{Window, WindowId, WindowLevel},
 };
@@ -61,9 +67,41 @@ extern "C" {
 
 const SHAPE_INPUT: std::ffi::c_int = 2;
 
+fn set_x11_passthrough(window: &Arc<Window>, passthrough: bool) {
+    let (Ok(display), Ok(rwh)) = (window.display_handle(), window.window_handle()) else {
+        return;
+    };
+    if let (RawWindowHandle::Xlib(xlib_window), RawDisplayHandle::Xlib(xlib_display)) =
+        (rwh.as_raw(), display.as_raw())
+    {
+        unsafe {
+            let xwindow = xlib_window.window;
+            if let Some(display_ptr) = xlib_display.display {
+                let xdisplay = display_ptr.as_ptr() as *mut Display;
+                let region = if passthrough {
+                    XFixesCreateRegion(xdisplay, std::ptr::null_mut(), 0)
+                } else {
+                    let sz = window.inner_size();
+                    let mut rect = XRectangle {
+                        x: 0,
+                        y: 0,
+                        width: sz.width.min(u16::MAX as u32) as c_ushort,
+                        height: sz.height.min(u16::MAX as u32) as c_ushort,
+                    };
+                    XFixesCreateRegion(xdisplay, &mut rect, 1)
+                };
+                if region != 0 {
+                    XFixesSetWindowShapeRegion(xdisplay, xwindow, SHAPE_INPUT, 0, 0, region);
+                    XFixesDestroyRegion(xdisplay, region);
+                }
+            }
+        }
+    }
+    let _ = window.set_cursor_hittest(!passthrough);
+}
+
 fn get_display_from_xwayland() -> Option<String> {
     if let Ok(output) = crate::platform::run_cmds("pgrep -a Xwayland") {
-        // 1410 /usr/bin/Xwayland :1 -auth /run/user/1000/xauth_RoDZey -listenfd 8 -listenfd 9 -displayfd 76 -wm 78 -rootless -enable-ei-portal
         if output.contains("Xwayland") {
             if let Some(display) = output.split_whitespace().nth(2) {
                 if display.starts_with(':') {
@@ -80,9 +118,6 @@ fn preset_env() -> bool {
         return true;
     }
     if let Some(display) = get_display_from_xwayland() {
-        // https://github.com/rust-windowing/winit/blob/f6893a4390dfe6118ce4b33458d458fd3efd3025/src/event_loop.rs#L99
-        // It is acceptable to modify global environment variables here because this process is an isolated,
-        // dedicated "whiteboard" process.
         std::env::set_var("DISPLAY", display);
         std::env::remove_var("WAYLAND_DISPLAY");
         return true;
@@ -139,20 +174,29 @@ struct WindowState {
     last_cursors: HashMap<String, Cursor>,
 }
 
+struct ToolbarWindowState {
+    window: Arc<Window>,
+    surface: Surface<DisplayHandle<'static>, Arc<Window>>,
+}
+
 struct WhiteboardApplication {
     windows: Vec<WindowState>,
+    toolbar_win: Option<ToolbarWindowState>,
     // Drawing context.
-    //
-    // With OpenGL it could be EGLDisplay.
     context: Option<Context<DisplayHandle<'static>>>,
-    face: Option<Face<'static>>,
+    fonts: FontSet,
+    display_rects: Vec<(i32, i32, u32, u32)>,
+    canvas_origin: (i32, i32),
+    annotations: AnnotationStore,
+    toolbar: HostToolbarState,
+    draft: HostDraftState,
+    last_canvas_pos: (f32, f32),
+    last_toolbar_pos: (f32, f32),
     close_requested: bool,
 }
 
 impl WhiteboardApplication {
     fn new<T>(event_loop: &EventLoop<T>) -> ResultType<Self> {
-        // https://github.com/rust-windowing/winit/blob/f6893a4390dfe6118ce4b33458d458fd3efd3025/examples/window.rs#L91
-        // SAFETY: we drop the context right before the event loop is stopped, thus making it safe.
         let context = match Context::new(unsafe {
             std::mem::transmute::<DisplayHandle<'_>, DisplayHandle<'static>>(
                 event_loop.display_handle()?,
@@ -163,19 +207,47 @@ impl WhiteboardApplication {
                 bail!("Failed to create context: {}", e);
             }
         };
-        let face = match create_font_face() {
-            Ok(face) => Some(face),
-            Err(err) => {
-                log::error!("Failed to create font face: {}", err);
-                None
-            }
-        };
+        let fonts = FontSet::load();
         Ok(Self {
             windows: Vec::new(),
+            toolbar_win: None,
             context,
-            face,
+            fonts,
+            display_rects: Vec::new(),
+            canvas_origin: (0, 0),
+            annotations: AnnotationStore::default(),
+            toolbar: HostToolbarState::default(),
+            draft: HostDraftState::default(),
+            last_canvas_pos: (0.0, 0.0),
+            last_toolbar_pos: (0.0, 0.0),
             close_requested: false,
         })
+    }
+
+    fn sync_toolbar(&mut self) {
+        let interactive = self.toolbar.is_canvas_interactive();
+        if let Some(state) = self.windows.first() {
+            set_x11_passthrough(&state.window, !interactive);
+        }
+        let Some(tw) = self.toolbar_win.as_ref() else {
+            return;
+        };
+        if !self.toolbar.visible {
+            tw.window.set_visible(false);
+            return;
+        }
+        let scale = tw.window.scale_factor().max(1.0);
+        let (bw, bh) = self.toolbar.current_size();
+        let pw = (bw as f64 * scale).round() as u32;
+        let ph = (bh as f64 * scale).round() as u32;
+        let _ = tw.window.request_inner_size(PhysicalSize::new(pw.max(1), ph.max(1)));
+        let primary = self.display_rects.first().copied().unwrap_or((0, 0, 1280, 720));
+        let px = self.canvas_origin.0 + primary.0 + ((primary.2 as i32 - pw as i32) / 2);
+        let py = self.canvas_origin.1 + primary.1 + (8.0 * scale) as i32;
+        tw.window.set_outer_position(PhysicalPosition::new(px, py));
+        tw.window.set_visible(true);
+        let _ = tw.window.set_cursor_hittest(true);
+        tw.window.request_redraw();
     }
 }
 
@@ -195,15 +267,61 @@ impl ApplicationHandler<(String, CustomEvent)> for WhiteboardApplication {
                     state.window.request_redraw();
                 }
             }
+            CustomEvent::Annotation(cmd) => {
+                if matches!(cmd.action, AnnotationAction::Upsert)
+                    && cmd
+                        .shape
+                        .as_ref()
+                        .map(|s| s.kind == AnnotationKind::Text && s.role == AnnotationRole::Controlled)
+                        .unwrap_or(false)
+                {
+                    self.draft.text_pin = None;
+                }
+                if matches!(cmd.action, AnnotationAction::ClearAll) {
+                    self.draft.cancel();
+                }
+                self.annotations.apply(&cmd);
+                if let Some(state) = self.windows.first() {
+                    state.window.request_redraw();
+                }
+            }
+            CustomEvent::HostToolbar {
+                visible,
+                expanded,
+                has_remote_activity,
+            } => {
+                self.toolbar.visible = visible;
+                self.toolbar.expanded = expanded;
+                self.toolbar.has_remote_activity = has_remote_activity;
+                if !visible || !expanded {
+                    self.toolbar.tool = HostTool::Passthrough;
+                    self.draft.cancel();
+                }
+                self.sync_toolbar();
+            }
+            CustomEvent::ClearTextPin => {
+                self.draft.text_pin = None;
+            }
+            CustomEvent::Clear => {
+                if k.ends_with("-annotation") {
+                    self.annotations.shapes.clear();
+                    self.draft.cancel();
+                    self.toolbar.visible = false;
+                    self.toolbar.expanded = false;
+                    self.toolbar.tool = HostTool::Passthrough;
+                    self.sync_toolbar();
+                } else if let Some(state) = self.windows.first_mut() {
+                    state.last_cursors.remove(&k);
+                }
+            }
             CustomEvent::Exit => {
                 self.close_requested = true;
             }
-            _ => {}
         }
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let (x, y, w, h) = match super::server::get_displays_rect() {
+        let ((x, y, w, h), rects) = match get_display_rects() {
             Ok(r) => r,
             Err(err) => {
                 log::error!("Failed to get displays rect: {}", err);
@@ -211,6 +329,8 @@ impl ApplicationHandler<(String, CustomEvent)> for WhiteboardApplication {
                 return;
             }
         };
+        self.canvas_origin = (x, y);
+        self.display_rects = rects;
 
         let window_attributes = Window::default_attributes()
             .with_title("RustDesk whiteboard")
@@ -231,62 +351,9 @@ impl ApplicationHandler<(String, CustomEvent)> for WhiteboardApplication {
             }
         };
 
-        let display = match window.display_handle() {
-            Ok(d) => d,
-            Err(e) => {
-                log::error!("Failed to get display handle: {}", e);
-                self.close_requested = true;
-                return;
-            }
-        };
-        let rwh = match window.window_handle() {
-            Ok(w) => w,
-            Err(e) => {
-                log::error!("Failed to get window handle: {}", e);
-                self.close_requested = true;
-                return;
-            }
-        };
-
-        // Both the following block and `window.set_cursor_hittest(false)` in `draw()` are necessary to ensure cursor events are properly passed through the window.
-        // These issues may be related to winit X11 handling.
-        // https://github.com/rust-windowing/winit/issues/3509
-        // https://github.com/rust-windowing/winit/issues/4120
-        // If either block is removed, cursor events may not be passed through as expected.
-        // If you update winit, please revisit this workaround.
-        match (rwh.as_raw(), display.as_raw()) {
-            (RawWindowHandle::Xlib(xlib_window), RawDisplayHandle::Xlib(xlib_display)) => {
-                unsafe {
-                    let xwindow = xlib_window.window;
-                    if let Some(display_ptr) = xlib_display.display {
-                        let xdisplay = display_ptr.as_ptr() as *mut Display;
-                        // Mouse event passthrough
-                        let empty_region = XFixesCreateRegion(xdisplay, std::ptr::null_mut(), 0);
-                        if empty_region == 0 {
-                            log::error!("XFixesCreateRegion failed: returned null region");
-                        } else {
-                            XFixesSetWindowShapeRegion(
-                                xdisplay,
-                                xwindow,
-                                SHAPE_INPUT,
-                                0,
-                                0,
-                                empty_region,
-                            );
-                            XFixesDestroyRegion(xdisplay, empty_region);
-                        }
-                    }
-                }
-            }
-            _ => {
-                log::error!("Unsupported windowing system for shape extension");
-                self.close_requested = true;
-                return;
-            }
-        }
+        set_x11_passthrough(&window, true);
 
         let Some(ctx) = self.context.as_ref() else {
-            // unreachable
             self.close_requested = true;
             return;
         };
@@ -308,6 +375,26 @@ impl ApplicationHandler<(String, CustomEvent)> for WhiteboardApplication {
         };
 
         self.windows.push(state);
+
+        let (tw, th) = self.toolbar.current_size();
+        let tb_attrs = Window::default_attributes()
+            .with_title("RustDesk annotation toolbar")
+            .with_inner_size(PhysicalSize::new(tw as u32, th as u32))
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_visible(false)
+            .with_window_level(WindowLevel::AlwaysOnTop)
+            .with_x11_window_type(vec![WindowType::Dock])
+            .with_override_redirect(true);
+        if let Ok(tb_win) = event_loop.create_window(tb_attrs) {
+            let tb_win = Arc::new(tb_win);
+            if let Ok(tb_surface) = Surface::new(ctx, tb_win.clone()) {
+                self.toolbar_win = Some(ToolbarWindowState {
+                    window: tb_win,
+                    surface: tb_surface,
+                });
+            }
+        }
     }
 
     fn window_event(
@@ -316,17 +403,204 @@ impl ApplicationHandler<(String, CustomEvent)> for WhiteboardApplication {
         window_id: WindowId,
         event: WindowEvent,
     ) {
+        let is_toolbar = self
+            .toolbar_win
+            .as_ref()
+            .map(|t| t.window.id() == window_id)
+            .unwrap_or(false);
+
         match event {
             WindowEvent::CloseRequested => {
                 self.close_requested = true;
             }
+            WindowEvent::CursorMoved { position, .. } => {
+                if is_toolbar {
+                    let scale = self
+                        .toolbar_win
+                        .as_ref()
+                        .map(|t| t.window.scale_factor().max(1.0))
+                        .unwrap_or(1.0);
+                    self.last_toolbar_pos =
+                        ((position.x / scale) as f32, (position.y / scale) as f32);
+                } else {
+                    self.last_canvas_pos = (position.x as f32, position.y as f32);
+                    if self.draft.active_shape.is_some() {
+                        if let Some(state) = self.windows.first() {
+                            let sz = state.window.inner_size();
+                            let (_, nx, ny) = canvas_point_to_display_norm(
+                                &self.display_rects,
+                                self.last_canvas_pos.0,
+                                self.last_canvas_pos.1,
+                                sz.width,
+                                sz.height,
+                            );
+                            if self.draft.update_drag(nx, ny) {
+                                state.window.request_redraw();
+                            }
+                        }
+                    }
+                }
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if is_toolbar {
+                    if state == ElementState::Pressed {
+                        if let Some(hit) = self
+                            .toolbar
+                            .hit_test(self.last_toolbar_pos.0, self.last_toolbar_pos.1)
+                        {
+                            match hit {
+                                ToolbarHit::ExpandCollapsed => {
+                                    self.toolbar.expanded = true;
+                                    self.toolbar.has_remote_activity = false;
+                                    self.sync_toolbar();
+                                    send_feedback(WhiteboardFeedback::ToolbarExpanded(true));
+                                }
+                                ToolbarHit::Tool(t) => {
+                                    self.toolbar.tool = t;
+                                    if t == HostTool::Passthrough {
+                                        self.draft.cancel();
+                                    }
+                                    self.sync_toolbar();
+                                }
+                                ToolbarHit::Color(idx) => {
+                                    self.toolbar.color_idx = idx;
+                                    if let Some(tw) = &self.toolbar_win {
+                                        tw.window.request_redraw();
+                                    }
+                                }
+                                ToolbarHit::Undo => {
+                                    let cmd = AnnotationCommand {
+                                        action: AnnotationAction::Undo,
+                                        role: AnnotationRole::Controlled,
+                                        shape: None,
+                                        shapes: vec![],
+                                        active: true,
+                                    };
+                                    self.annotations.apply(&cmd);
+                                    send_feedback(WhiteboardFeedback::HostCommand(cmd));
+                                }
+                                ToolbarHit::ClearAll => {
+                                    self.draft.cancel();
+                                    let cmd = AnnotationCommand {
+                                        action: AnnotationAction::ClearAll,
+                                        role: AnnotationRole::Controlled,
+                                        shape: None,
+                                        shapes: vec![],
+                                        active: true,
+                                    };
+                                    self.annotations.apply(&cmd);
+                                    send_feedback(WhiteboardFeedback::HostCommand(cmd));
+                                }
+                                ToolbarHit::Collapse => {
+                                    self.draft.cancel();
+                                    self.toolbar.expanded = false;
+                                    self.toolbar.tool = HostTool::Passthrough;
+                                    self.sync_toolbar();
+                                    send_feedback(WhiteboardFeedback::ToolbarExpanded(false));
+                                }
+                            }
+                        }
+                    }
+                } else if self.toolbar.is_canvas_interactive() {
+                    if let Some(win_state) = self.windows.first() {
+                        let sz = win_state.window.inner_size();
+                        let (display, nx, ny) = canvas_point_to_display_norm(
+                            &self.display_rects,
+                            self.last_canvas_pos.0,
+                            self.last_canvas_pos.1,
+                            sz.width,
+                            sz.height,
+                        );
+                        match state {
+                            ElementState::Pressed => {
+                                if let Some(fb) = self.draft.begin_drag(
+                                    self.toolbar.tool,
+                                    display,
+                                    nx,
+                                    ny,
+                                    self.toolbar.current_color(),
+                                ) {
+                                    send_feedback(fb);
+                                }
+                                win_state.window.request_redraw();
+                            }
+                            ElementState::Released => {
+                                if let Some(shape) = self.draft.finish_drag() {
+                                    let cmd = AnnotationCommand {
+                                        action: AnnotationAction::Upsert,
+                                        role: AnnotationRole::Controlled,
+                                        shape: Some(shape),
+                                        shapes: vec![],
+                                        active: true,
+                                    };
+                                    self.annotations.apply(&cmd);
+                                    send_feedback(WhiteboardFeedback::HostCommand(cmd));
+                                }
+                                win_state.window.request_redraw();
+                            }
+                        }
+                    }
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state == ElementState::Pressed
+                    && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
+                    && self.toolbar.tool != HostTool::Passthrough
+                {
+                    self.draft.cancel();
+                    self.toolbar.tool = HostTool::Passthrough;
+                    self.sync_toolbar();
+                }
+            }
             WindowEvent::RedrawRequested => {
+                if is_toolbar {
+                    if self.toolbar.visible {
+                        if let Some(tw) = self.toolbar_win.as_mut() {
+                            let sz = tw.window.inner_size();
+                            if let (Some(w), Some(h)) =
+                                (NonZeroU32::new(sz.width), NonZeroU32::new(sz.height))
+                            {
+                                if tw.surface.resize(w, h).is_ok() {
+                                    if let Ok(mut buf) = tw.surface.buffer_mut() {
+                                        if let Some(mut pixmap) = PixmapMut::from_bytes(
+                                            bytemuck::cast_slice_mut(&mut buf),
+                                            w.get(),
+                                            h.get(),
+                                        ) {
+                                            pixmap.fill(Color::TRANSPARENT);
+                                            draw_host_toolbar(
+                                                &mut pixmap,
+                                                &self.fonts,
+                                                &self.toolbar,
+                                                tw.window.scale_factor() as f32,
+                                            );
+                                        }
+                                        tw.window.pre_present_notify();
+                                        let _ = buf.present();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
+                let interactive = self.toolbar.is_canvas_interactive();
                 let Some(state) = self.windows.iter_mut().find(|w| w.window.id() == window_id)
                 else {
                     log::error!("No window found for id: {:?}", window_id);
                     return;
                 };
-                if let Err(err) = state.draw(&self.face) {
+                if let Err(err) = state.draw(
+                    &self.fonts,
+                    &self.display_rects,
+                    &self.annotations.shapes,
+                    &self.draft,
+                    interactive,
+                ) {
                     log::error!("Failed to draw window: {}", err);
                 }
             }
@@ -339,19 +613,32 @@ impl ApplicationHandler<(String, CustomEvent)> for WhiteboardApplication {
             for state in self.windows.iter() {
                 state.window.request_redraw();
             }
+            if self.toolbar.visible {
+                if let Some(tw) = &self.toolbar_win {
+                    tw.window.request_redraw();
+                }
+            }
         } else {
             event_loop.exit();
         }
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        // We must drop the context here.
+        self.toolbar_win = None;
+        self.windows.clear();
         self.context = None;
     }
 }
 
 impl WindowState {
-    fn draw(&mut self, face: &Option<Face<'static>>) -> ResultType<()> {
+    fn draw(
+        &mut self,
+        fonts: &FontSet,
+        display_rects: &[(i32, i32, u32, u32)],
+        shapes: &[crate::annotation::AnnotationShape],
+        draft: &HostDraftState,
+        interactive: bool,
+    ) -> ResultType<()> {
         let (width, height) = {
             let size = self.window.inner_size();
             (size.width, size.height)
@@ -436,7 +723,7 @@ impl WindowState {
                 stroke.width = 1.0f32;
                 pixmap.stroke_path(&path, &black_paint, &stroke, Transform::identity(), None);
 
-                face.as_ref().map(|face| {
+                if let Some(face) = fonts.primary.as_ref() {
                     draw_text(
                         &mut pixmap,
                         face,
@@ -446,9 +733,11 @@ impl WindowState {
                         &arrow_paint,
                         14.0f32,
                     );
-                });
+                }
             }
         }
+
+        draw_annotations(&mut pixmap, fonts, display_rects, shapes, draft);
 
         self.window.pre_present_notify();
 
@@ -456,7 +745,7 @@ impl WindowState {
             log::error!("Failed to present buffer: {}", e);
         }
 
-        self.window.set_cursor_hittest(false).ok();
+        self.window.set_cursor_hittest(interactive).ok();
 
         Ok(())
     }

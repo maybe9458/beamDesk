@@ -475,10 +475,16 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   }
   // osPassword
   if (isDefaultConn && perms['keyboard'] != false) {
+    final peerUnlocked = PeerScreenLockState.isUnlocked(id);
     v.add(
       TTextMenu(
         child: Row(children: [
-          Text(translate('OS Password')),
+          Text(
+            translate('OS Password'),
+            style: peerUnlocked
+                ? TextStyle(color: Theme.of(context).disabledColor)
+                : null,
+          ),
         ]),
         trailingIcon: Transform.scale(
           scale: (isDesktop || isWebDesktop) ? 0.8 : 1,
@@ -492,7 +498,9 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
             icon: Icon(Icons.edit, color: isMobile ? MyTheme.accent : null),
           ),
         ),
-        onPressed: () => handleOsPasswordAction(sessionId, ffi.dialogManager),
+        onPressed: peerUnlocked
+            ? null
+            : () => handleOsPasswordAction(sessionId, ffi.dialogManager),
       ),
     );
   }

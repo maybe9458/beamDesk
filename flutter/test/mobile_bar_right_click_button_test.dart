@@ -97,4 +97,33 @@ void main() {
     await tester.pump();
     expect(events, ['sync', 'down', 'up']);
   });
+
+  testWidgets('floating landscape button sends right click on tap',
+      (tester) async {
+    final events = <String>[];
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Align(
+          alignment: Alignment.bottomRight,
+          child: MobileBarRightClickButton(
+            large: true,
+            floating: true,
+            tooltip: 'Right Mouse',
+            onSyncCursor: () async => events.add('sync'),
+            onRightDown: () async => events.add('down'),
+            onRightUp: () async => events.add('up'),
+          ),
+        ),
+      ),
+    ));
+
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byType(MobileBarRightClickButton)),
+    );
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+    expect(events, ['sync', 'down', 'up']);
+  });
 }

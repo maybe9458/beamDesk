@@ -2803,6 +2803,71 @@ class _ControlModeMenu extends StatelessWidget {
   }
 }
 
+class _MouseMenu extends StatelessWidget {
+  final FFI ffi;
+  const _MouseMenu({
+    Key? key,
+    required this.ffi,
+  }) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(() {
+      final groupValue = CursorSizeState.current.value;
+      void onChanged(String? value) {
+        if (value == null) return;
+        CursorSizeState.set(value);
+      }
+
+      return _IconSubmenuButton(
+        tooltip: 'Mouse settings',
+        asMenuEntry: true,
+        entryIcon: Icons.mouse_outlined,
+        entryLabel: 'Mouse settings',
+        ffi: ffi,
+        color: _ToolbarTheme.blueColor,
+        hoverColor: _ToolbarTheme.hoverBlueColor,
+        menuChildrenGetter: (_) => [
+          ExcludeFocus(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
+              child: Text(
+                translate('Cursor size'),
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                  color: Color(0xFF667085),
+                ),
+              ),
+            ),
+          ),
+          RdoMenuButton<String>(
+            value: kCursorSizeSmall,
+            groupValue: groupValue,
+            onChanged: onChanged,
+            ffi: ffi,
+            child: Text(translate('Small')),
+          ),
+          RdoMenuButton<String>(
+            value: kCursorSizeNormal,
+            groupValue: groupValue,
+            onChanged: onChanged,
+            ffi: ffi,
+            child: Text(translate('Normal')),
+          ),
+          RdoMenuButton<String>(
+            value: kCursorSizeLarge,
+            groupValue: groupValue,
+            onChanged: onChanged,
+            ffi: ffi,
+            child: Text(translate('Large')),
+          ),
+        ],
+      );
+    });
+  }
+}
+
 class _KeyboardMenu extends StatelessWidget {
   final String id;
   final FFI ffi;
@@ -4089,6 +4154,7 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
   bool _btnHover = false;
   bool _controlModeMenuOpen = false;
   bool _controlModeHover = false;
+  bool _annotateHover = false;
   bool _high60Hover = false;
   bool _shotHover = false;
   bool _recordHover = false;
@@ -4217,6 +4283,61 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
         ],
       ),
     );
+  }
+
+  Widget? _buildQuickAnnotate(BuildContext context) {
+    if (isWeb || widget.ffi.connType != ConnType.defaultConn) {
+      return null;
+    }
+    final ctrl = AnnotationSessionState.find(widget.id);
+    return Obx(() {
+      final active = ctrl.active.value;
+      final peerActive = ctrl.peerActive.value && !active;
+      return Tooltip(
+        message: translate('Screen annotation'),
+        child: InkWell(
+          key: const Key('desktop-toolbar-annotate-btn'),
+          borderRadius: BorderRadius.circular(6),
+          hoverColor: Colors.transparent,
+          splashColor: Colors.transparent,
+          highlightColor: Colors.transparent,
+          onHover: (v) {
+            if (mounted) setState(() => _annotateHover = v);
+          },
+          onTap: () {
+            ctrl.setActive(
+              !active,
+              (json) => bind.sessionSendAnnotation(
+                  sessionId: widget.ffi.sessionId, json: json),
+            );
+          },
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              _buildTitlebarPill(
+                icon: Icons.draw_rounded,
+                label: translate('Annotate'),
+                active: active,
+                hover: _annotateHover,
+              ),
+              if (peerActive)
+                Positioned(
+                  right: -2,
+                  top: -2,
+                  child: Container(
+                    width: 7,
+                    height: 7,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFF22C55E),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    });
   }
 
   Widget? _buildQuickControlMode(BuildContext context, ThemeData pillTheme) {
@@ -4609,6 +4730,10 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
           asMenuEntry: true,
           includeViewMode: false,
         ),
+      if (widget.ffi.connType == ConnType.defaultConn)
+        _MouseMenu(
+          ffi: widget.ffi,
+        ),
       _ChatMenu(
         id: widget.id,
         ffi: widget.ffi,
@@ -4809,6 +4934,9 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
       final quickRecord = widget.inFullscreenCapsule
           ? null
           : _buildQuickRecord(context);
+      final quickAnnotate = widget.inFullscreenCapsule
+          ? null
+          : _buildQuickAnnotate(context);
       final quickControlMode = widget.inFullscreenCapsule
           ? null
           : _buildQuickControlMode(context, pillTheme);
@@ -4830,6 +4958,7 @@ class _RemoteControlCenterState extends State<RemoteControlCenter> {
               margin: const EdgeInsets.only(right: 6),
               color: const Color(0xFFE5E7EB),
             ),
+          if (quickAnnotate != null) quickAnnotate.marginOnly(right: 6),
           if (quickControlMode != null) quickControlMode.marginOnly(right: 6),
           if (!widget.inFullscreenCapsule)
             _buildQuickHigh60().marginOnly(right: 6),

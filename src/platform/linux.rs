@@ -1721,6 +1721,22 @@ pub fn is_locked() -> bool {
     is_session_locked(session)
 }
 
+pub fn is_logon_screen() -> bool {
+    is_prelogin() || is_locked()
+}
+
+pub fn query_screen_lock_state() -> Option<bool> {
+    if is_prelogin() {
+        return Some(true);
+    }
+    let values = get_values_of_seat0(&[0]);
+    let session = values.first()?;
+    if session.is_empty() {
+        return None;
+    }
+    base::platform::linux::query_session_locked(session)
+}
+
 pub fn is_root() -> bool {
     crate::username() == "root"
 }

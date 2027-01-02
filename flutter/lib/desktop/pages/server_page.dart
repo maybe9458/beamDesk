@@ -1,12 +1,15 @@
 // original cm window in Sciter version.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/main.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/cm_file_model.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
@@ -40,6 +43,9 @@ class DesktopServerPage extends StatefulWidget {
 class _DesktopServerPageState extends State<DesktopServerPage>
     with WindowListener, AutomaticKeepAliveClientMixin {
   final tabController = gFFI.serverModel.tabController;
+  Worker? _hostAnnotationTextWorker;
+  bool _hostTextDialogOpen = false;
+  int _hostTextSeq = 0;
 
   _DesktopServerPageState() {
     gFFI.ffiModel.updateEventListener(gFFI.sessionId, "");
@@ -52,13 +58,97 @@ class _DesktopServerPageState extends State<DesktopServerPage>
   @override
   void initState() {
     windowManager.addListener(this);
+    _hostAnnotationTextWorker =
+        ever<HostAnnotationTextRequest?>(HostAnnotationState.pendingTextRequest,
+            (req) {
+      if (req != null && mounted) {
+        _openHostAnnotationTextDialog(req);
+      }
+    });
     super.initState();
   }
 
   @override
   void dispose() {
+    _hostAnnotationTextWorker?.dispose();
     windowManager.removeListener(this);
     super.dispose();
+  }
+
+  Future<void> _openHostAnnotationTextDialog(
+      HostAnnotationTextRequest req) async {
+    if (_hostTextDialogOpen || !mounted) return;
+    _hostTextDialogOpen = true;
+    HostAnnotationState.pendingTextRequest.value = null;
+    try {
+      await showCmWindow();
+      await windowManager.focus();
+    } catch (_) {}
+    if (!mounted) {
+      _hostTextDialogOpen = false;
+      return;
+    }
+    final textController = TextEditingController();
+    final submitted = await showDialog<String>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogCtx) {
+        return AlertDialog(
+          title: Text(translate('Text annotation')),
+          content: TextField(
+            key: const Key('cm-host-annotation-text-field'),
+            controller: textController,
+            autofocus: true,
+            decoration: InputDecoration(
+              hintText: translate('Enter annotation text'),
+              border: const OutlineInputBorder(),
+              isDense: true,
+            ),
+            textInputAction: TextInputAction.done,
+            onSubmitted: (v) => Navigator.of(dialogCtx).pop(v),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(null),
+              child: Text(translate('Cancel')),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(textController.text),
+              child: Text(translate('OK')),
+            ),
+          ],
+        );
+      },
+    );
+    textController.dispose();
+    _hostTextDialogOpen = false;
+    final trimmed = submitted?.trim() ?? '';
+    if (trimmed.isEmpty) {
+      bind.cmSendAnnotation(
+          connId: req.connId, json: '{"action":"cancel_text_pin"}');
+      return;
+    }
+    _hostTextSeq += 1;
+    final payload = jsonEncode({
+      'action': 'upsert',
+      'role': 'controlled',
+      'active': true,
+      'shape': {
+        'id': 'host-text-${DateTime.now().millisecondsSinceEpoch}-$_hostTextSeq',
+        'kind': 'text',
+        'role': 'controlled',
+        'author_label': translate('Controlled'),
+        'display': req.display,
+        'color': req.color,
+        'stroke_width': 2.5,
+        'points': [
+          {'x': req.x, 'y': req.y}
+        ],
+        'text': trimmed,
+        'font_size': 14.0,
+      },
+    });
+    bind.cmSendAnnotation(connId: req.connId, json: payload);
   }
 
   @override
@@ -1034,6 +1124,35 @@ class _CmControlPanel extends StatelessWidget {
             text: 'Elevate',
             textColor: Colors.white,
           ),
+        ),
+        Offstage(
+          offstage: client.type_() != ClientType.remote,
+          child: Obx(() {
+            final expanded = HostAnnotationState.isExpanded(client.id);
+            return buildButton(
+              context,
+              color: expanded ? Colors.green[700] : const Color(0xFF16A34A),
+              onClick: () {
+                final next = !expanded;
+                HostAnnotationState.updateToolbarState(client.id, true, next);
+                bind.cmSendAnnotation(
+                  connId: client.id,
+                  json: jsonEncode({
+                    'action': 'set_active',
+                    'role': 'controlled',
+                    'active': next,
+                  }),
+                );
+              },
+              icon: const Icon(
+                Icons.draw_rounded,
+                color: Colors.white,
+                size: 14,
+              ),
+              text: expanded ? 'Hide annotation bar' : 'Screen annotation',
+              textColor: Colors.white,
+            );
+          }),
         ),
         Row(
           children: [

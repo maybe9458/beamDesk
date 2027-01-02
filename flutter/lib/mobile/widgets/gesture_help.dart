@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/shared_state.dart';
+import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:get/get.dart';
@@ -42,12 +44,14 @@ class GestureHelp extends StatefulWidget {
       required this.touchMode,
       required this.onTouchModeChange,
       required this.virtualMouseMode,
-      this.inputModel})
+      this.inputModel,
+      this.onCursorSizeChange})
       : super(key: key);
   final bool touchMode;
   final OnTouchModeChange onTouchModeChange;
   final VirtualMouseMode virtualMouseMode;
   final InputModel? inputModel;
+  final Future<void> Function(String)? onCursorSizeChange;
 
   @override
   State<StatefulWidget> createState() =>
@@ -121,6 +125,49 @@ class _GestureHelpState extends State<GestureHelp> {
                           });
                         },
                       ),
+                      const SizedBox(height: 10),
+                      Obx(() {
+                        final sizeValue = CursorSizeState.current.value;
+                        final sizeIndex = sizeValue == kCursorSizeSmall
+                            ? 0
+                            : (sizeValue == kCursorSizeLarge ? 2 : 1);
+                        return Wrap(
+                          alignment: WrapAlignment.center,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 12,
+                          runSpacing: 6,
+                          children: [
+                            Text(translate('Cursor size')),
+                            ToggleSwitch(
+                              key: ValueKey('cursor_size_$sizeIndex'),
+                              initialLabelIndex: sizeIndex,
+                              activeFgColor: Colors.white,
+                              inactiveFgColor: Colors.white60,
+                              activeBgColor: [MyTheme.accent],
+                              inactiveBgColor: Theme.of(context).hintColor,
+                              totalSwitches: 3,
+                              minWidth: 68,
+                              minHeight: 32,
+                              fontSize: 13,
+                              labels: [
+                                translate('Small'),
+                                translate('Normal'),
+                                translate('Large'),
+                              ],
+                              onToggle: (index) {
+                                if (index == null) return;
+                                final next = index == 0
+                                    ? kCursorSizeSmall
+                                    : (index == 2
+                                        ? kCursorSizeLarge
+                                        : kCursorSizeNormal);
+                                (widget.onCursorSizeChange ??
+                                    CursorSizeState.set)(next);
+                              },
+                            ),
+                          ],
+                        );
+                      }),
                       Transform.translate(
                         offset: const Offset(-10.0, 0.0),
                         child: Row(

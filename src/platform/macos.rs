@@ -925,6 +925,34 @@ pub fn is_logon_screen() -> bool {
     is_prelogin() || is_locked()
 }
 
+pub fn query_screen_lock_state() -> Option<bool> {
+    if is_prelogin() {
+        return Some(true);
+    }
+    match std::process::Command::new("ioreg")
+        .arg("-n")
+        .arg("Root")
+        .arg("-d1")
+        .output()
+    {
+        Ok(output) if output.status.success() => {
+            let output_str = String::from_utf8_lossy(&output.stdout);
+            Some(
+                output_str.contains("\"CGSSessionScreenIsLocked\"=Yes")
+                    || output_str.contains("\"CGSSessionScreenIsLocked\"=true"),
+            )
+        }
+        Ok(output) => {
+            log::debug!("ioreg exited with status {} while querying lock state", output.status);
+            None
+        }
+        Err(e) => {
+            log::error!("Failed to query ioreg for the lock state: {}", e);
+            None
+        }
+    }
+}
+
 pub fn is_root() -> bool {
     crate::username() == "root"
 }

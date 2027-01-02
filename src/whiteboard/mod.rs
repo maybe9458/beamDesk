@@ -1,3 +1,4 @@
+use crate::annotation::AnnotationCommand;
 use serde_derive::{Deserialize, Serialize};
 
 mod client;
@@ -28,6 +29,13 @@ pub enum CustomEvent {
     Cursor(Cursor),
     Clear,
     Exit,
+    Annotation(AnnotationCommand),
+    HostToolbar {
+        visible: bool,
+        expanded: bool,
+        has_remote_activity: bool,
+    },
+    ClearTextPin,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

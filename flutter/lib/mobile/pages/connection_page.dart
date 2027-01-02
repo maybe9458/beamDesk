@@ -379,18 +379,22 @@ class _ConnectionPageState extends State<ConnectionPage> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
+          Stack(
             children: [
-              if (showSideCoast) ...[
-                const SizedBox(
+              Row(
+                children: [
+                  if (showSideCoast) const SizedBox(width: 96),
+                  Expanded(child: rightColumn),
+                ],
+              ),
+              if (showSideCoast)
+                const Positioned(
+                  left: 0,
+                  top: 0,
+                  bottom: 0,
                   width: 88,
-                  height: 96,
                   child: ClipRect(child: BeaconCoast(fit: BoxFit.cover)),
                 ),
-                const SizedBox(width: 8),
-              ],
-              Expanded(child: rightColumn),
             ],
           ),
           const SizedBox(height: 4),

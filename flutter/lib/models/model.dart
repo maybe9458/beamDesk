@@ -366,6 +366,35 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'chat_server_mode') {
         parent.target?.chatModel
             .receive(int.parse(evt['id'] as String), evt['text'] ?? '');
+      } else if (name == 'annotation') {
+        AnnotationSessionState.find(peerId)
+            .handleIncomingEvent(evt['data']?.toString() ?? '');
+      } else if (name == 'annotation_host_toolbar_state') {
+        final connId = int.tryParse(evt['id']?.toString() ?? '');
+        if (connId != null) {
+          HostAnnotationState.updateToolbarState(
+            connId,
+            evt['visible']?.toString() == 'true',
+            evt['expanded']?.toString() == 'true',
+          );
+        }
+      } else if (name == 'annotation_host_text_request') {
+        final connId = int.tryParse(evt['id']?.toString() ?? '');
+        final display = int.tryParse(evt['display']?.toString() ?? '') ?? 0;
+        final x = double.tryParse(evt['x']?.toString() ?? '') ?? 0.5;
+        final y = double.tryParse(evt['y']?.toString() ?? '') ?? 0.5;
+        final color =
+            int.tryParse(evt['color']?.toString() ?? '') ?? 0xFF22C55E;
+        if (connId != null) {
+          HostAnnotationState.pendingTextRequest.value =
+              HostAnnotationTextRequest(
+            connId: connId,
+            display: display,
+            x: x,
+            y: y,
+            color: color,
+          );
+        }
       } else if (name == 'terminal_response') {
         parent.target?.routeTerminalResponse(evt);
       } else if (name == 'file_dir') {
@@ -395,11 +424,17 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'add_connection') {
         parent.target?.serverModel.addConnection(evt);
       } else if (name == 'on_client_remove') {
+        final removedId = int.tryParse(evt['id']?.toString() ?? '');
+        if (removedId != null) {
+          HostAnnotationState.removeConn(removedId);
+        }
         parent.target?.serverModel.onClientRemove(evt);
       } else if (name == 'update_quality_status') {
         parent.target?.qualityMonitorModel.updateQualityStatus(evt);
       } else if (name == 'update_block_input_state') {
         updateBlockInputState(evt, peerId);
+      } else if (name == 'update_screen_lock_state') {
+        updateScreenLockState(evt, peerId);
       } else if (name == 'update_privacy_mode') {
         updatePrivacyMode(evt, sessionId, peerId);
       } else if (name == 'show_elevation') {
@@ -1867,6 +1902,15 @@ class FfiModel with ChangeNotifier {
     notifyListeners();
     try {
       BlockInputState.find(peerId).value = evt['input_state'] == 'on';
+    } catch (e) {
+      //
+    }
+  }
+
+  updateScreenLockState(Map<String, dynamic> evt, String peerId) {
+    try {
+      PeerScreenLockState.find(peerId).value =
+          evt['state']?.toString() ?? '';
     } catch (e) {
       //
     }

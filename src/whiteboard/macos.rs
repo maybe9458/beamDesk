@@ -1,18 +1,27 @@
-use super::{server::EVENT_PROXY, Cursor, CustomEvent, Ripple};
+use super::{
+    server::{send_feedback, EVENT_PROXY},
+    Cursor, CustomEvent, Ripple,
+};
+use crate::annotation::{
+    AnnotationAction, AnnotationCommand, AnnotationKind, AnnotationRole, AnnotationShape,
+    AnnotationStore, HostDraftState, HostTool, HostToolbarState, PendingTextPin, ToolbarHit,
+    WhiteboardFeedback, TOOLBAR_COLORS,
+};
 use core_graphics::context::CGContextRef;
 use foreign_types::ForeignTypeRef;
 use hbb_common::{bail, log, ResultType};
 use objc::{class, msg_send, runtime::Object, sel, sel_impl};
 use piet::{
-    kurbo::{BezPath, Point},
+    kurbo::{BezPath, Circle, Line, Point, Rect, RoundedRect},
     FontFamily, RenderContext, Text, TextLayout, TextLayoutBuilder,
 };
 use piet_coregraphics::{CoreGraphicsContext, CoreGraphicsTextLayout};
 use std::{collections::HashMap, sync::Arc, time::Instant};
 use tao::{
-    dpi::{LogicalSize, PhysicalPosition},
-    event::{Event, StartCause, WindowEvent},
+    dpi::{LogicalPosition, LogicalSize, PhysicalPosition},
+    event::{ElementState, Event, MouseButton, StartCause, WindowEvent},
     event_loop::{ControlFlow, EventLoop, EventLoopBuilder},
+    keyboard::KeyCode,
     platform::macos::MonitorHandleExtMacOS,
     rwh_06::{HasWindowHandle, RawWindowHandle},
     window::{Window, WindowBuilder, WindowId},
@@ -24,6 +33,7 @@ const CURSOR_TEXT_OFFSET: f64 = 20.0;
 
 struct WindowState {
     window: Arc<Window>,
+    display_index: i32,
     logical_size: LogicalSize<f64>,
     outer_position: PhysicalPosition<i32>,
     // A simple workaround to the (logical) cursor position.
@@ -36,7 +46,7 @@ struct CursorInfo {
     cursor: Cursor,
 }
 
-fn set_window_properties(window: &Arc<Window>) -> ResultType<()> {
+fn set_window_properties(window: &Arc<Window>, ignores_mouse: bool) -> ResultType<()> {
     let handle = window.window_handle()?;
     if let RawWindowHandle::AppKit(appkit_handle) = handle.as_raw() {
         unsafe {
@@ -56,24 +66,43 @@ fn set_window_properties(window: &Arc<Window>) -> ResultType<()> {
             // NSWindowStyleMaskNonactivatingPanel
             let new_style_mask = current_style_mask | (1 << 7);
             let _: () = msg_send![ns_window, setStyleMask: new_style_mask];
-            let _: () = msg_send![ns_window, setIgnoresMouseEvents: true];
+            let _: () = msg_send![ns_window, setIgnoresMouseEvents: ignores_mouse];
         }
     }
     Ok(())
 }
 
+fn set_ignores_mouse_events(window: &Arc<Window>, ignores_mouse: bool) {
+    if let Ok(handle) = window.window_handle() {
+        if let RawWindowHandle::AppKit(appkit_handle) = handle.as_raw() {
+            unsafe {
+                let ns_view = appkit_handle.ns_view.as_ptr() as *mut Object;
+                if !ns_view.is_null() {
+                    let ns_window: *mut Object = msg_send![ns_view, window];
+                    if !ns_window.is_null() {
+                        let _: () = msg_send![ns_window, setIgnoresMouseEvents: ignores_mouse];
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn create_windows(event_loop: &EventLoop<(String, CustomEvent)>) -> ResultType<Vec<WindowState>> {
     let mut windows = Vec::new();
-    let map_display_origins: HashMap<_, _> = crate::server::display_service::try_get_displays()?
+    let displays = crate::server::display_service::try_get_displays()?;
+    let map_displays: HashMap<_, _> = displays
         .into_iter()
-        .map(|display| (display.name(), display.origin()))
+        .enumerate()
+        .map(|(idx, display)| (display.name(), (idx as i32, display.origin())))
         .collect();
     // We can't use `crate::server::display_service::try_get_displays()` here.
     // Because the `display` returned by `crate::server::display_service::try_get_displays()`:
     // 1. `display.origin()` is the logic position.
     // 2. `display.width()` and `display.height()` are the physical size.
     for monitor in event_loop.available_monitors() {
-        let Some(origin) = map_display_origins.get(&monitor.native_id().to_string()) else {
+        let Some(&(display_index, origin)) = map_displays.get(&monitor.native_id().to_string())
+        else {
             // unreachable!
             bail!(
                 "Failed to find display origin for monitor: {}",
@@ -89,7 +118,7 @@ fn create_windows(event_loop: &EventLoop<(String, CustomEvent)>) -> ResultType<V
             .with_inner_size(monitor.size());
 
         let window = Arc::new(window_builder.build::<(String, CustomEvent)>(event_loop)?);
-        set_window_properties(&window)?;
+        set_window_properties(&window, true)?;
 
         let mut scale_factor = window.scale_factor();
         if scale_factor == 0.0 {
@@ -101,6 +130,7 @@ fn create_windows(event_loop: &EventLoop<(String, CustomEvent)>) -> ResultType<V
         let outer_position = inner_position;
         windows.push(WindowState {
             window,
+            display_index,
             logical_size,
             outer_position,
             display_origin: (origin.0 as f64, origin.1 as f64),
@@ -109,12 +139,456 @@ fn create_windows(event_loop: &EventLoop<(String, CustomEvent)>) -> ResultType<V
     Ok(windows)
 }
 
+fn create_toolbar_window(
+    event_loop: &EventLoop<(String, CustomEvent)>,
+    primary: Option<&WindowState>,
+) -> Option<Arc<Window>> {
+    let (w, h) = HostToolbarState::default().current_size();
+    let (pos_x, pos_y) = if let Some(p) = primary {
+        (
+            p.display_origin.0 + (p.logical_size.width - w as f64) * 0.5,
+            p.display_origin.1 + 32.0,
+        )
+    } else {
+        (200.0, 32.0)
+    };
+    let builder = WindowBuilder::new()
+        .with_title("RustDesk annotation toolbar")
+        .with_transparent(true)
+        .with_decorations(false)
+        .with_visible(false)
+        .with_position(LogicalPosition::new(pos_x, pos_y))
+        .with_inner_size(LogicalSize::new(w as f64, h as f64));
+    match builder.build::<(String, CustomEvent)>(event_loop) {
+        Ok(win) => {
+            let win = Arc::new(win);
+            if let Err(e) = set_window_properties(&win, false) {
+                log::error!("Failed to configure annotation toolbar window: {}", e);
+            }
+            Some(win)
+        }
+        Err(e) => {
+            log::error!("Failed to create annotation toolbar window: {}", e);
+            None
+        }
+    }
+}
+
+fn sync_toolbar_window(
+    toolbar_win: &Option<Arc<Window>>,
+    windows: &[WindowState],
+    toolbar: &HostToolbarState,
+) {
+    let interactive = toolbar.is_canvas_interactive();
+    for w in windows {
+        set_ignores_mouse_events(&w.window, !interactive);
+    }
+    let Some(win) = toolbar_win else {
+        return;
+    };
+    if !toolbar.visible {
+        win.set_visible(false);
+        return;
+    }
+    let (tw, th) = toolbar.current_size();
+    win.set_inner_size(LogicalSize::new(tw as f64, th as f64));
+    if let Some(primary) = windows
+        .iter()
+        .find(|w| w.display_index == 0)
+        .or_else(|| windows.first())
+    {
+        let x = primary.display_origin.0 + (primary.logical_size.width - tw as f64) * 0.5;
+        let y = primary.display_origin.1 + 32.0;
+        win.set_outer_position(LogicalPosition::new(x, y));
+    }
+    win.set_visible(true);
+    set_ignores_mouse_events(win, false);
+    win.request_redraw();
+}
+
+#[inline]
+fn argb_to_piet(argb: u32) -> piet::Color {
+    let (r, g, b, a) = super::argb_to_rgba(argb);
+    piet::Color::rgba8(r, g, b, a)
+}
+
+fn draw_author_badge(
+    context: &mut CoreGraphicsContext,
+    x: f64,
+    y: f64,
+    label: &str,
+    role_color: u32,
+) {
+    if label.is_empty() {
+        return;
+    }
+    let text = context.text();
+    let Ok(layout) = text
+        .new_text_layout(label.to_string())
+        .font(FontFamily::SYSTEM_UI, 10.5)
+        .text_color(piet::Color::WHITE)
+        .build()
+    else {
+        return;
+    };
+    let bounds = layout.image_bounds();
+    let w = (bounds.width() + 10.0).max(26.0);
+    let h = (bounds.height() + 5.0).max(16.0);
+    let bx = x.max(4.0);
+    let by = (y - h - 2.0).max(4.0);
+    let bg = RoundedRect::new(bx, by, bx + w, by + h, 4.0);
+    let (r, g, b, _) = super::argb_to_rgba(role_color);
+    context.fill(bg, &piet::Color::rgba8(r, g, b, 235));
+    context.draw_text(
+        &layout,
+        Point::new(bx + 5.0 - bounds.x0, by + 2.5 - bounds.y0),
+    );
+}
+
+fn draw_single_shape(
+    context: &mut CoreGraphicsContext,
+    shape: &AnnotationShape,
+    width: f64,
+    height: f64,
+) {
+    let color = argb_to_piet(shape.color);
+    let stroke_w = (shape.stroke_width as f64).clamp(1.5, 10.0);
+    let badge_color = shape.role.badge_color();
+    match shape.kind {
+        AnnotationKind::Rect => {
+            if shape.points.len() < 2 {
+                return;
+            }
+            let x1 = shape.points[0].x as f64 * width;
+            let y1 = shape.points[0].y as f64 * height;
+            let x2 = shape.points[1].x as f64 * width;
+            let y2 = shape.points[1].y as f64 * height;
+            let min_x = x1.min(x2);
+            let min_y = y1.min(y2);
+            let max_x = x1.max(x2);
+            let max_y = y1.max(y2);
+            let rr = RoundedRect::new(min_x, min_y, max_x, max_y, 6.0);
+            context.stroke(rr, &color, stroke_w);
+            draw_author_badge(context, min_x, min_y, &shape.author_label, badge_color);
+        }
+        AnnotationKind::Arrow => {
+            if shape.points.len() < 2 {
+                return;
+            }
+            let x1 = shape.points[0].x as f64 * width;
+            let y1 = shape.points[0].y as f64 * height;
+            let x2 = shape.points[1].x as f64 * width;
+            let y2 = shape.points[1].y as f64 * height;
+            let angle = (y2 - y1).atan2(x2 - x1);
+            let head_len = 13.0_f64.max(stroke_w * 4.5);
+            let head_angle = 0.45;
+            let bx = x2 - head_len * 0.72 * angle.cos();
+            let by = y2 - head_len * 0.72 * angle.sin();
+            context.stroke(Line::new((x1, y1), (bx, by)), &color, stroke_w);
+            let mut head = BezPath::new();
+            head.move_to((x2, y2));
+            head.line_to((
+                x2 - head_len * (angle - head_angle).cos(),
+                y2 - head_len * (angle - head_angle).sin(),
+            ));
+            head.line_to((
+                x2 - head_len * (angle + head_angle).cos(),
+                y2 - head_len * (angle + head_angle).sin(),
+            ));
+            head.close_path();
+            context.fill(head, &color);
+            draw_author_badge(context, x1, y1, &shape.author_label, badge_color);
+        }
+        AnnotationKind::Freehand => {
+            if shape.points.len() < 2 {
+                return;
+            }
+            let mut path = BezPath::new();
+            path.move_to((
+                shape.points[0].x as f64 * width,
+                shape.points[0].y as f64 * height,
+            ));
+            for pt in &shape.points[1..] {
+                path.line_to((pt.x as f64 * width, pt.y as f64 * height));
+            }
+            context.stroke(path, &color, stroke_w);
+        }
+        AnnotationKind::Text => {
+            let Some(pt) = shape.points.first() else {
+                return;
+            };
+            if shape.text.trim().is_empty() {
+                return;
+            }
+            let x = pt.x as f64 * width;
+            let y = pt.y as f64 * height;
+            let font_size = (shape.font_size as f64).clamp(11.0, 36.0);
+            let text = context.text();
+            let Ok(layout) = text
+                .new_text_layout(shape.text.clone())
+                .font(FontFamily::SYSTEM_UI, font_size)
+                .text_color(piet::Color::WHITE)
+                .build()
+            else {
+                return;
+            };
+            let bounds = layout.image_bounds();
+            let pad_x = 9.0;
+            let pad_y = 6.0;
+            let box_w = bounds.width() + pad_x * 2.0;
+            let box_h = bounds.height() + pad_y * 2.0;
+            let left = x.clamp(6.0, (width - box_w - 6.0).max(6.0));
+            let top = y.clamp(22.0, (height - box_h - 6.0).max(22.0));
+            let bg = RoundedRect::new(left, top, left + box_w, top + box_h, 6.0);
+            context.fill(bg, &piet::Color::rgba8(18, 22, 32, 222));
+            context.stroke(bg, &color, 1.8);
+            context.draw_text(
+                &layout,
+                Point::new(left + pad_x - bounds.x0, top + pad_y - bounds.y0),
+            );
+            draw_author_badge(context, left, top, &shape.author_label, badge_color);
+        }
+    }
+}
+
+fn draw_text_pin(context: &mut CoreGraphicsContext, pin: &PendingTextPin, width: f64, height: f64) {
+    let x = pin.x as f64 * width;
+    let y = pin.y as f64 * height;
+    let color = argb_to_piet(pin.color);
+    context.stroke(Circle::new((x, y), 7.0), &color, 2.0);
+    context.stroke(Line::new((x, y - 10.0), (x, y + 10.0)), &color, 2.0);
+}
+
+fn draw_toolbar_window(window: &Arc<Window>, toolbar: &HostToolbarState) {
+    if !toolbar.visible {
+        return;
+    }
+    let (tw, th) = toolbar.current_size();
+    let (w, h) = (tw as f64, th as f64);
+    if let Ok(handle) = window.window_handle() {
+        if let RawWindowHandle::AppKit(appkit_handle) = handle.as_raw() {
+            unsafe {
+                let ns_view = appkit_handle.ns_view.as_ptr() as *mut Object;
+                let current_context: *mut Object =
+                    msg_send![class!(NSGraphicsContext), currentContext];
+                if !current_context.is_null() {
+                    let cg_context_ptr: *mut std::ffi::c_void =
+                        msg_send![current_context, CGContext];
+                    if !cg_context_ptr.is_null() {
+                        let cg_context_ref =
+                            CGContextRef::from_ptr_mut(cg_context_ptr as *mut _);
+                        let mut ctx =
+                            CoreGraphicsContext::new_y_up(cg_context_ref, h, None);
+                        ctx.clear(None, piet::Color::TRANSPARENT);
+
+                        let pill = RoundedRect::new(0.5, 0.5, w - 0.5, h - 0.5, h * 0.5);
+                        ctx.fill(pill, &piet::Color::rgba8(24, 28, 38, 232));
+                        let border_color = if !toolbar.expanded && toolbar.has_remote_activity {
+                            piet::Color::rgba8(34, 197, 94, 235)
+                        } else {
+                            piet::Color::rgba8(255, 255, 255, 58)
+                        };
+                        ctx.stroke(pill, &border_color, 1.0);
+
+                        if !toolbar.expanded {
+                            // 76x24 collapsed edge pill: green dot + "标注" + down chevron
+                            ctx.fill(
+                                Circle::new((13.0, h * 0.5), 3.6),
+                                &piet::Color::rgba8(34, 197, 94, 255),
+                            );
+                            let text = ctx.text();
+                            if let Ok(layout) = text
+                                .new_text_layout("标注".to_string())
+                                .font(FontFamily::SYSTEM_UI, 11.0)
+                                .text_color(piet::Color::rgba8(240, 245, 252, 255))
+                                .build()
+                            {
+                                let b = layout.image_bounds();
+                                ctx.draw_text(
+                                    &layout,
+                                    Point::new(22.0 - b.x0, (h - b.height()) * 0.5 - b.y0),
+                                );
+                            }
+                            let mut chev = BezPath::new();
+                            chev.move_to((57.0, h * 0.5 - 2.0));
+                            chev.line_to((60.5, h * 0.5 + 2.0));
+                            chev.line_to((64.0, h * 0.5 - 2.0));
+                            ctx.stroke(chev, &piet::Color::rgba8(200, 210, 225, 235), 1.4);
+                        } else {
+                            // 360x30 expanded slim icon toolbar
+                            let cy = h * 0.5;
+                            ctx.fill(
+                                Circle::new((13.0, cy), 3.5),
+                                &piet::Color::rgba8(34, 197, 94, 255),
+                            );
+                            let text = ctx.text();
+                            if let Ok(layout) = text
+                                .new_text_layout("被控".to_string())
+                                .font(FontFamily::SYSTEM_UI, 11.0)
+                                .text_color(piet::Color::rgba8(226, 232, 240, 250))
+                                .build()
+                            {
+                                let b = layout.image_bounds();
+                                ctx.draw_text(
+                                    &layout,
+                                    Point::new(21.0 - b.x0, (h - b.height()) * 0.5 - b.y0),
+                                );
+                            }
+                            let div_col = piet::Color::rgba8(255, 255, 255, 50);
+                            for dx in [56.0, 198.0, 270.0] {
+                                ctx.stroke(Line::new((dx, 7.0), (dx, h - 7.0)), &div_col, 1.0);
+                            }
+
+                            for btn in HostToolbarState::expanded_buttons() {
+                                let bx = btn.x as f64;
+                                let by = btn.y as f64;
+                                let bw = btn.w as f64;
+                                let bh = btn.h as f64;
+                                let cx = bx + bw * 0.5;
+                                let cby = by + bh * 0.5;
+                                match btn.hit {
+                                    ToolbarHit::Tool(t) => {
+                                        let active = toolbar.tool == t;
+                                        if active {
+                                            ctx.fill(
+                                                Circle::new((cx, cby), 11.0),
+                                                &piet::Color::rgba8(37, 99, 235, 248),
+                                            );
+                                        }
+                                        let fg = if active {
+                                            piet::Color::WHITE
+                                        } else {
+                                            piet::Color::rgba8(212, 220, 232, 235)
+                                        };
+                                        draw_tool_icon(&mut ctx, t, cx, cby, &fg);
+                                    }
+                                    ToolbarHit::Color(idx) => {
+                                        let col = TOOLBAR_COLORS[idx];
+                                        if toolbar.color_idx == idx {
+                                            ctx.stroke(
+                                                Circle::new((cx, cby), 6.5),
+                                                &piet::Color::WHITE,
+                                                1.4,
+                                            );
+                                        }
+                                        ctx.fill(Circle::new((cx, cby), 4.6), &argb_to_piet(col));
+                                    }
+                                    ToolbarHit::Undo => {
+                                        let fg = piet::Color::rgba8(212, 220, 232, 235);
+                                        let mut p = BezPath::new();
+                                        p.move_to((cx - 1.0, cby - 4.5));
+                                        p.line_to((cx - 5.0, cby - 1.0));
+                                        p.line_to((cx - 1.0, cby + 2.5));
+                                        ctx.stroke(p, &fg, 1.5);
+                                        let mut p2 = BezPath::new();
+                                        p2.move_to((cx - 4.5, cby - 1.0));
+                                        p2.line_to((cx + 2.5, cby - 1.0));
+                                        p2.quad_to((cx + 5.5, cby - 1.0), (cx + 5.5, cby + 2.2));
+                                        p2.quad_to((cx + 5.5, cby + 5.0), (cx + 2.0, cby + 5.0));
+                                        p2.line_to((cx - 1.0, cby + 5.0));
+                                        ctx.stroke(p2, &fg, 1.5);
+                                    }
+                                    ToolbarHit::ClearAll => {
+                                        let fg = piet::Color::rgba8(212, 220, 232, 235);
+                                        ctx.stroke(
+                                            Line::new((cx - 5.0, cby - 3.2), (cx + 5.0, cby - 3.2)),
+                                            &fg,
+                                            1.4,
+                                        );
+                                        ctx.stroke(
+                                            Line::new((cx - 2.0, cby - 5.2), (cx + 2.0, cby - 5.2)),
+                                            &fg,
+                                            1.4,
+                                        );
+                                        ctx.stroke(
+                                            Rect::new(cx - 3.6, cby - 3.2, cx + 3.6, cby + 4.8),
+                                            &fg,
+                                            1.4,
+                                        );
+                                    }
+                                    ToolbarHit::Collapse => {
+                                        let fg = piet::Color::rgba8(248, 113, 113, 245);
+                                        ctx.stroke(
+                                            Line::new((cx - 4.2, cby - 4.2), (cx + 4.2, cby + 4.2)),
+                                            &fg,
+                                            1.6,
+                                        );
+                                        ctx.stroke(
+                                            Line::new((cx + 4.2, cby - 4.2), (cx - 4.2, cby + 4.2)),
+                                            &fg,
+                                            1.6,
+                                        );
+                                    }
+                                    ToolbarHit::ExpandCollapsed => {}
+                                }
+                            }
+                        }
+                        if let Err(e) = ctx.finish() {
+                            log::error!("Failed to draw annotation toolbar: {}", e);
+                        }
+                    }
+                }
+                let _: () = msg_send![ns_view, setNeedsDisplay: true];
+            }
+        }
+    }
+}
+
+fn draw_tool_icon(ctx: &mut CoreGraphicsContext, tool: HostTool, cx: f64, cy: f64, fg: &piet::Color) {
+    match tool {
+        HostTool::Passthrough => {
+            let mut p = BezPath::new();
+            p.move_to((cx - 4.0, cy - 5.5));
+            p.line_to((cx - 4.0, cy + 4.8));
+            p.line_to((cx - 0.8, cy + 2.2));
+            p.line_to((cx + 1.8, cy + 5.6));
+            p.line_to((cx + 3.4, cy + 4.6));
+            p.line_to((cx + 0.8, cy + 1.2));
+            p.line_to((cx + 4.5, cy + 1.2));
+            p.close_path();
+            ctx.fill(p, fg);
+        }
+        HostTool::Rect => {
+            ctx.stroke(
+                RoundedRect::new(cx - 5.5, cy - 4.4, cx + 5.5, cy + 4.4, 1.5),
+                fg,
+                1.5,
+            );
+        }
+        HostTool::Arrow => {
+            ctx.stroke(Line::new((cx - 4.8, cy + 4.8), (cx + 4.8, cy - 4.8)), fg, 1.5);
+            let mut h = BezPath::new();
+            h.move_to((cx - 0.5, cy - 4.8));
+            h.line_to((cx + 4.8, cy - 4.8));
+            h.line_to((cx + 4.8, cy + 0.5));
+            ctx.stroke(h, fg, 1.5);
+        }
+        HostTool::Freehand => {
+            ctx.stroke(Line::new((cx - 4.5, cy + 4.5), (cx + 4.5, cy - 4.5)), fg, 1.6);
+            ctx.stroke(Line::new((cx + 2.0, cy - 4.8), (cx + 4.8, cy - 2.0)), fg, 1.5);
+            let mut tip = BezPath::new();
+            tip.move_to((cx - 5.5, cy + 5.5));
+            tip.line_to((cx - 2.5, cy + 4.8));
+            tip.line_to((cx - 4.8, cy + 2.5));
+            tip.close_path();
+            ctx.fill(tip, fg);
+        }
+        HostTool::Text => {
+            ctx.stroke(Line::new((cx - 4.8, cy - 4.5), (cx + 4.8, cy - 4.5)), fg, 1.6);
+            ctx.stroke(Line::new((cx, cy - 4.5), (cx, cy + 5.0)), fg, 1.6);
+            ctx.stroke(Line::new((cx - 2.2, cy + 5.0), (cx + 2.2, cy + 5.0)), fg, 1.4);
+        }
+    }
+}
+
 fn draw_cursors(
     windows: &Vec<WindowState>,
     window_id: WindowId,
     window_ripples: &mut HashMap<WindowId, Vec<Ripple>>,
     last_cursors: &HashMap<String, CursorInfo>,
     map_cursor_text: &mut HashMap<(String, u32), CoreGraphicsTextLayout>,
+    annotations: &AnnotationStore,
+    draft: &HostDraftState,
 ) {
     for window in windows.iter() {
         if window.window.id() != window_id {
@@ -202,6 +676,25 @@ fn draw_cursors(
                                     }
                                 }
                             }
+
+                            let w = window.logical_size.width;
+                            let h = window.logical_size.height;
+                            for shape in &annotations.shapes {
+                                if shape.display == window.display_index {
+                                    draw_single_shape(&mut context, shape, w, h);
+                                }
+                            }
+                            if let Some(active) = &draft.active_shape {
+                                if active.display == window.display_index {
+                                    draw_single_shape(&mut context, active, w, h);
+                                }
+                            }
+                            if let Some(pin) = &draft.text_pin {
+                                if pin.display == window.display_index {
+                                    draw_text_pin(&mut context, pin, w, h);
+                                }
+                            }
+
                             if let Err(e) = context.finish() {
                                 log::error!("Failed to draw cursor: {}", e);
                             }
@@ -221,6 +714,14 @@ pub(super) fn create_event_loop() -> ResultType<()> {
     let event_loop = EventLoopBuilder::<(String, CustomEvent)>::with_user_event().build();
 
     let windows = create_windows(&event_loop)?;
+    let toolbar_win = create_toolbar_window(
+        &event_loop,
+        windows
+            .iter()
+            .find(|w| w.display_index == 0)
+            .or_else(|| windows.first()),
+    );
+    let toolbar_win_id = toolbar_win.as_ref().map(|w| w.id());
 
     let proxy = event_loop.create_proxy();
     EVENT_PROXY.write().unwrap().replace(proxy);
@@ -234,6 +735,10 @@ pub(super) fn create_event_loop() -> ResultType<()> {
     let mut window_ripples: HashMap<WindowId, Vec<Ripple>> = HashMap::new();
     let mut last_cursors: HashMap<String, CursorInfo> = HashMap::new();
     let mut map_cursor_text: HashMap<(String, u32), CoreGraphicsTextLayout> = HashMap::new();
+    let mut annotations = AnnotationStore::default();
+    let mut toolbar = HostToolbarState::default();
+    let mut draft = HostDraftState::default();
+    let mut last_pointer: HashMap<WindowId, (f64, f64)> = HashMap::new();
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Poll;
@@ -246,24 +751,179 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                 }
                 crate::platform::hide_dock();
             }
-            Event::WindowEvent { event, .. } => match event {
+            Event::WindowEvent {
+                window_id, event, ..
+            } => match event {
                 WindowEvent::CloseRequested => {
                     *control_flow = ControlFlow::Exit;
+                }
+                WindowEvent::CursorMoved { position, .. } => {
+                    let scale = if Some(window_id) == toolbar_win_id {
+                        toolbar_win
+                            .as_ref()
+                            .map(|w| w.scale_factor().max(1.0))
+                            .unwrap_or(1.0)
+                    } else {
+                        windows
+                            .iter()
+                            .find(|w| w.window.id() == window_id)
+                            .map(|w| w.window.scale_factor().max(1.0))
+                            .unwrap_or(1.0)
+                    };
+                    let lx = position.x / scale;
+                    let ly = position.y / scale;
+                    last_pointer.insert(window_id, (lx, ly));
+                    if Some(window_id) != toolbar_win_id && draft.active_shape.is_some() {
+                        if let Some(ws) = windows.iter().find(|w| w.window.id() == window_id) {
+                            let nx = (lx / ws.logical_size.width.max(1.0)) as f32;
+                            let ny = (ly / ws.logical_size.height.max(1.0)) as f32;
+                            if draft.update_drag(nx, ny) {
+                                ws.window.request_redraw();
+                            }
+                        }
+                    }
+                }
+                WindowEvent::MouseInput {
+                    state,
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    if Some(window_id) == toolbar_win_id {
+                        if state == ElementState::Pressed {
+                            if let Some(&(lx, ly)) = last_pointer.get(&window_id) {
+                                if let Some(hit) = toolbar.hit_test(lx as f32, ly as f32) {
+                                    match hit {
+                                        ToolbarHit::ExpandCollapsed => {
+                                            toolbar.expanded = true;
+                                            toolbar.has_remote_activity = false;
+                                            sync_toolbar_window(&toolbar_win, &windows, &toolbar);
+                                            send_feedback(WhiteboardFeedback::ToolbarExpanded(
+                                                true,
+                                            ));
+                                        }
+                                        ToolbarHit::Tool(t) => {
+                                            toolbar.tool = t;
+                                            if t == HostTool::Passthrough {
+                                                draft.cancel();
+                                            }
+                                            sync_toolbar_window(&toolbar_win, &windows, &toolbar);
+                                        }
+                                        ToolbarHit::Color(idx) => {
+                                            toolbar.color_idx = idx;
+                                            if let Some(tw) = &toolbar_win {
+                                                tw.request_redraw();
+                                            }
+                                        }
+                                        ToolbarHit::Undo => {
+                                            let cmd = AnnotationCommand {
+                                                action: AnnotationAction::Undo,
+                                                role: AnnotationRole::Controlled,
+                                                shape: None,
+                                                shapes: vec![],
+                                                active: true,
+                                            };
+                                            annotations.apply(&cmd);
+                                            send_feedback(WhiteboardFeedback::HostCommand(cmd));
+                                        }
+                                        ToolbarHit::ClearAll => {
+                                            draft.cancel();
+                                            let cmd = AnnotationCommand {
+                                                action: AnnotationAction::ClearAll,
+                                                role: AnnotationRole::Controlled,
+                                                shape: None,
+                                                shapes: vec![],
+                                                active: true,
+                                            };
+                                            annotations.apply(&cmd);
+                                            send_feedback(WhiteboardFeedback::HostCommand(cmd));
+                                        }
+                                        ToolbarHit::Collapse => {
+                                            draft.cancel();
+                                            toolbar.expanded = false;
+                                            toolbar.tool = HostTool::Passthrough;
+                                            sync_toolbar_window(&toolbar_win, &windows, &toolbar);
+                                            send_feedback(WhiteboardFeedback::ToolbarExpanded(
+                                                false,
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if toolbar.is_canvas_interactive() {
+                        if let Some(ws) = windows.iter().find(|w| w.window.id() == window_id) {
+                            let (lx, ly) = last_pointer.get(&window_id).copied().unwrap_or((0.0, 0.0));
+                            let nx = (lx / ws.logical_size.width.max(1.0)) as f32;
+                            let ny = (ly / ws.logical_size.height.max(1.0)) as f32;
+                            match state {
+                                ElementState::Pressed => {
+                                    if let Some(fb) = draft.begin_drag(
+                                        toolbar.tool,
+                                        ws.display_index,
+                                        nx,
+                                        ny,
+                                        toolbar.current_color(),
+                                    ) {
+                                        send_feedback(fb);
+                                    }
+                                    ws.window.request_redraw();
+                                }
+                                ElementState::Released => {
+                                    if let Some(shape) = draft.finish_drag() {
+                                        let cmd = AnnotationCommand {
+                                            action: AnnotationAction::Upsert,
+                                            role: AnnotationRole::Controlled,
+                                            shape: Some(shape),
+                                            shapes: vec![],
+                                            active: true,
+                                        };
+                                        annotations.apply(&cmd);
+                                        send_feedback(WhiteboardFeedback::HostCommand(cmd));
+                                    }
+                                    ws.window.request_redraw();
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                WindowEvent::KeyboardInput { event, .. } => {
+                    if event.state == ElementState::Pressed
+                        && event.physical_key == KeyCode::Escape
+                        && toolbar.tool != HostTool::Passthrough
+                    {
+                        draft.cancel();
+                        toolbar.tool = HostTool::Passthrough;
+                        sync_toolbar_window(&toolbar_win, &windows, &toolbar);
+                    }
                 }
                 _ => {}
             },
             Event::RedrawRequested(window_id) => {
-                draw_cursors(
-                    &windows,
-                    window_id,
-                    &mut window_ripples,
-                    &last_cursors,
-                    &mut map_cursor_text,
-                );
+                if Some(window_id) == toolbar_win_id {
+                    if let Some(tw) = &toolbar_win {
+                        draw_toolbar_window(tw, &toolbar);
+                    }
+                } else {
+                    draw_cursors(
+                        &windows,
+                        window_id,
+                        &mut window_ripples,
+                        &last_cursors,
+                        &mut map_cursor_text,
+                        &annotations,
+                        &draft,
+                    );
+                }
             }
             Event::MainEventsCleared => {
                 for window in windows.iter() {
                     window.window.request_redraw();
+                }
+                if toolbar.visible {
+                    if let Some(tw) = &toolbar_win {
+                        tw.request_redraw();
+                    }
                 }
             }
             Event::UserEvent((k, evt)) => match evt {
@@ -312,10 +972,56 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                         break;
                     }
                 }
+                CustomEvent::Annotation(cmd) => {
+                    if matches!(cmd.action, AnnotationAction::Upsert)
+                        && cmd
+                            .shape
+                            .as_ref()
+                            .map(|s| s.kind == AnnotationKind::Text && s.role == AnnotationRole::Controlled)
+                            .unwrap_or(false)
+                    {
+                        draft.text_pin = None;
+                    }
+                    if matches!(cmd.action, AnnotationAction::ClearAll) {
+                        draft.cancel();
+                    }
+                    annotations.apply(&cmd);
+                    for w in &windows {
+                        w.window.request_redraw();
+                    }
+                }
+                CustomEvent::HostToolbar {
+                    visible,
+                    expanded,
+                    has_remote_activity,
+                } => {
+                    toolbar.visible = visible;
+                    toolbar.expanded = expanded;
+                    toolbar.has_remote_activity = has_remote_activity;
+                    if !visible || !expanded {
+                        toolbar.tool = HostTool::Passthrough;
+                        draft.cancel();
+                    }
+                    sync_toolbar_window(&toolbar_win, &windows, &toolbar);
+                }
+                CustomEvent::ClearTextPin => {
+                    draft.text_pin = None;
+                }
+                CustomEvent::Clear => {
+                    if k.ends_with("-annotation") {
+                        annotations.shapes.clear();
+                        draft.cancel();
+                        toolbar.visible = false;
+                        toolbar.expanded = false;
+                        toolbar.tool = HostTool::Passthrough;
+                        sync_toolbar_window(&toolbar_win, &windows, &toolbar);
+                    } else {
+                        last_cursors.remove(&k);
+                    }
+                }
                 CustomEvent::Exit => {
                     *control_flow = ControlFlow::Exit;
                 }
-                _ => {}
             },
             _ => (),
         }

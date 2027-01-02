@@ -9,6 +9,21 @@ import 'pinyin_engine.dart';
 
 enum _KbLayer { alpha, numeric, symbols }
 
+enum LandscapeKeyboardPosition { top, bottom, left, right }
+
+LandscapeKeyboardPosition parseLandscapeKeyboardPosition(String? value) {
+  switch (value) {
+    case 'top':
+      return LandscapeKeyboardPosition.top;
+    case 'left':
+      return LandscapeKeyboardPosition.left;
+    case 'right':
+      return LandscapeKeyboardPosition.right;
+    default:
+      return LandscapeKeyboardPosition.bottom;
+  }
+}
+
 class LandscapeVirtualKeyboard extends StatefulWidget {
   final InputModel inputModel;
   final String peerPlatform;
@@ -16,6 +31,8 @@ class LandscapeVirtualKeyboard extends StatefulWidget {
   final VoidCallback onSwitchToSystemIme;
   final VoidCallback onClose;
   final PinyinEngine? pinyinEngine;
+  final LandscapeKeyboardPosition position;
+  final ValueChanged<LandscapeKeyboardPosition>? onPositionChanged;
 
   const LandscapeVirtualKeyboard({
     Key? key,
@@ -25,6 +42,8 @@ class LandscapeVirtualKeyboard extends StatefulWidget {
     required this.onSwitchToSystemIme,
     required this.onClose,
     this.pinyinEngine,
+    this.position = LandscapeKeyboardPosition.bottom,
+    this.onPositionChanged,
   }) : super(key: key);
 
   @override
@@ -609,6 +628,48 @@ class _LandscapeVirtualKeyboardState extends State<LandscapeVirtualKeyboard> {
               child: Row(children: topButtons),
             ),
           ),
+          if (widget.onPositionChanged != null) ...[
+            const SizedBox(width: 5),
+            _buildKey(
+              label: '上',
+              width: 22,
+              height: 24,
+              fontSize: 10.5,
+              active: widget.position == LandscapeKeyboardPosition.top,
+              onTap: () =>
+                  widget.onPositionChanged!(LandscapeKeyboardPosition.top),
+            ),
+            const SizedBox(width: 3),
+            _buildKey(
+              label: '下',
+              width: 22,
+              height: 24,
+              fontSize: 10.5,
+              active: widget.position == LandscapeKeyboardPosition.bottom,
+              onTap: () =>
+                  widget.onPositionChanged!(LandscapeKeyboardPosition.bottom),
+            ),
+            const SizedBox(width: 3),
+            _buildKey(
+              label: '左',
+              width: 22,
+              height: 24,
+              fontSize: 10.5,
+              active: widget.position == LandscapeKeyboardPosition.left,
+              onTap: () =>
+                  widget.onPositionChanged!(LandscapeKeyboardPosition.left),
+            ),
+            const SizedBox(width: 3),
+            _buildKey(
+              label: '右',
+              width: 22,
+              height: 24,
+              fontSize: 10.5,
+              active: widget.position == LandscapeKeyboardPosition.right,
+              onTap: () =>
+                  widget.onPositionChanged!(LandscapeKeyboardPosition.right),
+            ),
+          ],
           const SizedBox(width: 6),
           _buildKey(
             icon: Icons.opacity_rounded,
@@ -701,12 +762,33 @@ class _LandscapeVirtualKeyboardState extends State<LandscapeVirtualKeyboard> {
             ? '选「${candidates.first.text}」'
             : '中文 · 空格');
 
+    const borderSide = BorderSide(color: Color(0x2EFFFFFF), width: 0.8);
+    final Border panelBorder;
+    final BorderRadius? panelRadius;
+    switch (widget.position) {
+      case LandscapeKeyboardPosition.top:
+        panelBorder = const Border(bottom: borderSide);
+        panelRadius = null;
+        break;
+      case LandscapeKeyboardPosition.left:
+        panelBorder = const Border(top: borderSide, right: borderSide);
+        panelRadius = const BorderRadius.only(topRight: Radius.circular(10));
+        break;
+      case LandscapeKeyboardPosition.right:
+        panelBorder = const Border(top: borderSide, left: borderSide);
+        panelRadius = const BorderRadius.only(topLeft: Radius.circular(10));
+        break;
+      case LandscapeKeyboardPosition.bottom:
+        panelBorder = const Border(top: borderSide);
+        panelRadius = null;
+        break;
+    }
+
     return Container(
       decoration: BoxDecoration(
         color: _panelBg,
-        border: const Border(
-          top: BorderSide(color: Color(0x2EFFFFFF), width: 0.8),
-        ),
+        border: panelBorder,
+        borderRadius: panelRadius,
       ),
       padding: const EdgeInsets.fromLTRB(6, 4, 6, 5),
       child: Column(

@@ -779,10 +779,16 @@ message BackNotification {
     PrvOffFailed = 10;
     PrvOffUnknown = 11;
   }
+  enum ScreenLockState {
+    ScreenLockUnknown = 0;
+    ScreenLocked = 1;
+    ScreenUnlocked = 2;
+  }
 
   oneof union {
     PrivacyModeState privacy_mode_state = 1;
     BlockInputState block_input_state = 2;
+    ScreenLockState screen_lock_state = 5;
   }
   // Supplementary message, for "PrvOnFailed" and "PrvOffFailed"
   string details = 3;
@@ -836,6 +842,50 @@ message MessageQuery {
   int32 switch_display = 1;
 }
 
+message AnnotationPoint {
+  float x = 1;
+  float y = 2;
+}
+
+message AnnotationShape {
+  enum Kind {
+    Rect = 0;
+    Arrow = 1;
+    Freehand = 2;
+    Text = 3;
+  }
+  enum AuthorRole {
+    Controller = 0;
+    Controlled = 1;
+  }
+  string id = 1;
+  Kind kind = 2;
+  AuthorRole role = 3;
+  string author_label = 4;
+  int32 display = 5;
+  uint32 color = 6;
+  float stroke_width = 7;
+  repeated AnnotationPoint points = 8;
+  string text = 9;
+  float font_size = 10;
+}
+
+message AnnotationMessage {
+  enum Action {
+    Upsert = 0;
+    Undo = 1;
+    ClearMine = 2;
+    ClearAll = 3;
+    SetActive = 4;
+    Sync = 5;
+  }
+  Action action = 1;
+  AnnotationShape.AuthorRole role = 2;
+  AnnotationShape shape = 3;
+  repeated AnnotationShape shapes = 4;
+  bool active = 5;
+}
+
 message Misc {
   oneof union {
     ChatMessage chat_message = 4;
@@ -880,6 +930,7 @@ message Misc {
     // by id again, so the shape just selected is always there to give.
     uint64 request_cursor_data = 39;
     string remote_drop_files = 40;
+    AnnotationMessage annotation = 41;
   }
 }
 

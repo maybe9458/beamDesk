@@ -815,6 +815,10 @@ impl InvokeUiSession for FlutterHandler {
         self.push_event("remote_drop_files", &[("files", &files_json)], &[]);
     }
 
+    fn on_annotation(&self, json: String) {
+        self.push_event("annotation", &[("data", &json)], &[]);
+    }
+
     fn update_folder_files(
         &self,
         id: i32,
@@ -1102,6 +1106,15 @@ impl InvokeUiSession for FlutterHandler {
             &[("input_state", if on { "on" } else { "off" })],
             &[],
         );
+    }
+
+    fn update_screen_lock_state(&self, locked: Option<bool>) {
+        let value = match locked {
+            Some(true) => "locked",
+            Some(false) => "unlocked",
+            None => "unknown",
+        };
+        self.push_event("update_screen_lock_state", &[("state", value)], &[]);
     }
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1635,6 +1648,37 @@ pub mod connection_manager {
 
         fn file_transfer_log(&self, action: &str, log: &str) {
             self.push_event("cm_file_transfer_log", &[(action, log)]);
+        }
+
+        fn on_annotation_host_text_request(
+            &self,
+            id: i32,
+            display: i32,
+            x: f32,
+            y: f32,
+            color: u32,
+        ) {
+            self.push_event(
+                "annotation_host_text_request",
+                &[
+                    ("id", &id.to_string()),
+                    ("display", &display.to_string()),
+                    ("x", &x.to_string()),
+                    ("y", &y.to_string()),
+                    ("color", &color.to_string()),
+                ],
+            );
+        }
+
+        fn on_annotation_host_toolbar_state(&self, id: i32, visible: bool, expanded: bool) {
+            self.push_event(
+                "annotation_host_toolbar_state",
+                &[
+                    ("id", &id.to_string()),
+                    ("visible", &visible.to_string()),
+                    ("expanded", &expanded.to_string()),
+                ],
+            );
         }
     }
 

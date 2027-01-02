@@ -1,12 +1,16 @@
 use super::CustomEvent;
-use crate::ipc::{new_listener, Connection, Data};
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-use hbb_common::tokio::sync::mpsc::unbounded_channel;
+use crate::{
+    annotation::WhiteboardFeedback,
+    ipc::{new_listener, Connection, Data},
+};
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 use hbb_common::ResultType;
 use hbb_common::{
     allow_err, log,
-    tokio::{self, sync::mpsc::UnboundedReceiver},
+    tokio::{
+        self,
+        sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender},
+    },
 };
 use lazy_static::lazy_static;
 use std::sync::RwLock;
@@ -20,6 +24,15 @@ use winit::event_loop::EventLoopProxy;
 lazy_static! {
     pub(super) static ref EVENT_PROXY: RwLock<Option<EventLoopProxy<(String, CustomEvent)>>> =
         RwLock::new(None);
+    static ref FEEDBACK_TX: RwLock<Option<UnboundedSender<WhiteboardFeedback>>> = RwLock::new(None);
+}
+
+pub(super) fn send_feedback(fb: WhiteboardFeedback) {
+    if let Ok(guard) = FEEDBACK_TX.read() {
+        if let Some(tx) = guard.as_ref() {
+            allow_err!(tx.send(fb));
+        }
+    }
 }
 
 const RIPPLE_DURATION: Duration = Duration::from_millis(500);
@@ -76,6 +89,18 @@ pub(super) async fn start_ipc(mut rx_exit: UnboundedReceiver<()>) {
 }
 
 async fn handle_new_stream(mut conn: Connection) {
+    let (fb_tx, mut fb_rx) = unbounded_channel::<WhiteboardFeedback>();
+    if let Ok(mut guard) = FEEDBACK_TX.write() {
+        guard.replace(fb_tx);
+    }
+    let _clear_feedback = crate::common::SimpleCallOnReturn {
+        b: true,
+        f: Box::new(|| {
+            if let Ok(mut guard) = FEEDBACK_TX.write() {
+                guard.take();
+            }
+        }),
+    };
     loop {
         tokio::select! {
             res = conn.next() => {
@@ -105,6 +130,9 @@ async fn handle_new_stream(mut conn: Connection) {
                     }
                 }
             }
+            Some(fb) = fb_rx.recv() => {
+                allow_err!(conn.send(&Data::WhiteboardFeedback(fb)).await);
+            }
         }
     }
     EVENT_PROXY.read().unwrap().as_ref().map(|ep| {
@@ -113,12 +141,13 @@ async fn handle_new_stream(mut conn: Connection) {
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
-pub(super) fn get_displays_rect() -> ResultType<(i32, i32, u32, u32)> {
+pub(super) fn get_display_rects() -> ResultType<((i32, i32, u32, u32), Vec<(i32, i32, u32, u32)>)> {
     let displays = crate::server::display_service::try_get_displays()?;
     let mut min_x = i32::MAX;
     let mut min_y = i32::MAX;
     let mut max_x = i32::MIN;
     let mut max_y = i32::MIN;
+    let mut rects = Vec::with_capacity(displays.len());
 
     for display in displays {
         let (x, y) = (display.origin().0 as i32, display.origin().1 as i32);
@@ -127,10 +156,17 @@ pub(super) fn get_displays_rect() -> ResultType<(i32, i32, u32, u32)> {
         min_y = min_y.min(y);
         max_x = max_x.max(x + w);
         max_y = max_y.max(y + h);
+        rects.push((x, y, w.max(1) as u32, h.max(1) as u32));
     }
-    let (x, y) = (min_x, min_y);
-    let (w, h) = ((max_x - min_x) as u32, (max_y - min_y) as u32);
-    Ok((x, y, w, h))
+    if rects.is_empty() {
+        return Ok(((0, 0, 0, 0), rects));
+    }
+    let bounds = (min_x, min_y, (max_x - min_x) as u32, (max_y - min_y) as u32);
+    for r in &mut rects {
+        r.0 -= min_x;
+        r.1 -= min_y;
+    }
+    Ok((bounds, rects))
 }
 
 #[inline]

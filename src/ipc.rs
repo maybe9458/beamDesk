@@ -528,6 +528,19 @@ pub enum Data {
     HasNoActiveConns(Option<bool>),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Whiteboard((String, crate::whiteboard::CustomEvent)),
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    WhiteboardFeedback(crate::annotation::WhiteboardFeedback),
+    Annotation(String),
+    AnnotationHostTextRequest {
+        display: i32,
+        x: f32,
+        y: f32,
+        color: u32,
+    },
+    AnnotationHostToolbarState {
+        visible: bool,
+        expanded: bool,
+    },
     ControlPermissionsRemoteModify(Option<bool>),
     #[cfg(target_os = "windows")]
     FileTransferEnabledState(Option<bool>),

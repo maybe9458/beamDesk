@@ -1,5 +1,6 @@
 use super::{Cursor, CustomEvent};
 use crate::{
+    annotation::WhiteboardFeedback,
     ipc::{self, Data},
     CHILD_PROCESS,
 };
@@ -21,6 +22,9 @@ lazy_static! {
     static ref TX_WHITEBOARD: RwLock<Option<UnboundedSender<(String, CustomEvent)>>> =
         RwLock::new(None);
     static ref CONNS: RwLock<HashMap<String, Conn>> = Default::default();
+    static ref FEEDBACK_LISTENERS: RwLock<HashMap<i32, UnboundedSender<WhiteboardFeedback>>> =
+        Default::default();
+    static ref PENDING_ANNOTATION_EVENTS: RwLock<Vec<(String, CustomEvent)>> = Default::default();
 }
 
 struct Conn {
@@ -37,6 +41,33 @@ struct LastCursorEvent {
 #[inline]
 pub fn get_key_cursor(conn_id: i32) -> String {
     format!("{}-cursor", conn_id)
+}
+
+#[inline]
+pub fn get_key_annotation(conn_id: i32) -> String {
+    format!("{}-annotation", conn_id)
+}
+
+pub fn register_annotation_feedback(conn_id: i32, tx: UnboundedSender<WhiteboardFeedback>) {
+    FEEDBACK_LISTENERS.write().unwrap().insert(conn_id, tx);
+}
+
+pub fn unregister_annotation_feedback(conn_id: i32) {
+    FEEDBACK_LISTENERS.write().unwrap().remove(&conn_id);
+}
+
+pub fn is_whiteboard_supported() -> Result<(), &'static str> {
+    #[cfg(target_os = "windows")]
+    if !crate::platform::windows::is_win_10_or_greater() {
+        return Err("Windows 10 or greater is required.");
+    }
+    #[cfg(target_os = "linux")]
+    if !super::is_supported() {
+        return Err(
+            "This feature is not supported on native Wayland, please install XWayland or switch to X11.",
+        );
+    }
+    Ok(())
 }
 
 pub fn register_whiteboard(k: String) {
@@ -69,6 +100,7 @@ pub fn unregister_whiteboard(k: String) {
         allow_err!(tx.send((k, CustomEvent::Clear)));
     });
     if is_conns_empty {
+        PENDING_ANNOTATION_EVENTS.write().unwrap().clear();
         std::thread::spawn(|| {
             let mut whiteboard = TX_WHITEBOARD.write().unwrap();
             whiteboard.as_ref().map(|tx| {
@@ -128,9 +160,21 @@ fn tx_send_event(conn: &mut Conn, k: String, event: CustomEvent) {
         }
     }
 
-    TX_WHITEBOARD.read().unwrap().as_ref().map(|tx| {
+    let tx_guard = TX_WHITEBOARD.read().unwrap();
+    if let Some(tx) = tx_guard.as_ref() {
         allow_err!(tx.send((k, event)));
-    });
+    } else if matches!(
+        event,
+        CustomEvent::Annotation(_)
+            | CustomEvent::HostToolbar { .. }
+            | CustomEvent::ClearTextPin
+    ) {
+        let mut pending = PENDING_ANNOTATION_EVENTS.write().unwrap();
+        if pending.len() >= 128 {
+            pending.remove(0);
+        }
+        pending.push((k, event));
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -207,6 +251,12 @@ async fn start_whiteboard_() -> ResultType<()> {
 
     let mut stream = stream.ok_or(anyhow!("none stream"))?;
     let (tx, mut rx) = unbounded_channel();
+    {
+        let mut pending = PENDING_ANNOTATION_EVENTS.write().unwrap();
+        for item in pending.drain(..) {
+            allow_err!(tx.send(item));
+        }
+    }
     tx_whiteboard.replace(tx);
     drop(tx_whiteboard);
     let _call_on_ret = crate::common::SimpleCallOnReturn {
@@ -233,6 +283,26 @@ async fn start_whiteboard_() -> ResultType<()> {
                     }
                     None => {
                         bail!("expected");
+                    }
+                }
+            },
+            res = stream.next() => {
+                match res {
+                    Ok(Some(Data::WhiteboardFeedback(fb))) => {
+                        let listeners: Vec<_> = FEEDBACK_LISTENERS
+                            .read()
+                            .unwrap()
+                            .values()
+                            .cloned()
+                            .collect();
+                        for ltx in listeners {
+                            allow_err!(ltx.send(fb.clone()));
+                        }
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) | Err(_) => {
+                        log::info!("whiteboard ipc stream closed");
+                        break;
                     }
                 }
             },

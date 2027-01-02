@@ -2551,6 +2551,12 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(misc::Union::RemoteDropFiles(files_json)) => {
                         self.handler.ui_handler.on_remote_drop_files(files_json);
                     }
+                    Some(misc::Union::Annotation(a)) => {
+                        let cmd = crate::annotation::AnnotationCommand::from_proto(&a);
+                        if let Ok(json) = cmd.to_json() {
+                            self.handler.ui_handler.on_annotation(json);
+                        }
+                    }
                     Some(misc::Union::PermissionInfo(p)) => {
                         log::info!("Change permission {:?} -> {}", p.permission, p.enabled);
                         // https://github.com/rustdesk/rustdesk/issues/3703#issuecomment-1474734754
@@ -2923,6 +2929,16 @@ impl<T: InvokeUiSession> Remote<T> {
                 {
                     return false;
                 }
+            }
+            Some(back_notification::Union::ScreenLockState(state)) => {
+                let locked = match state
+                    .enum_value_or(back_notification::ScreenLockState::ScreenLockUnknown)
+                {
+                    back_notification::ScreenLockState::ScreenLocked => Some(true),
+                    back_notification::ScreenLockState::ScreenUnlocked => Some(false),
+                    back_notification::ScreenLockState::ScreenLockUnknown => None,
+                };
+                self.handler.update_screen_lock_state(locked);
             }
             _ => {}
         }

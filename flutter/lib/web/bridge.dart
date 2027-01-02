@@ -551,6 +551,11 @@ class RustdeskImpl {
         () => js.context.callMethod('setByName', ['send_chat', text]));
   }
 
+  Future<void> sessionSendAnnotation(
+      {required UuidValue sessionId, required String json, dynamic hint}) {
+    return Future.value();
+  }
+
   Future<void> sessionPeerOption(
       {required UuidValue sessionId,
       required String name,
@@ -1509,6 +1514,11 @@ class RustdeskImpl {
       required bool enabled,
       dynamic hint}) {
     throw UnimplementedError("cmSwitchPermission");
+  }
+
+  Future<void> cmSendAnnotation(
+      {required int connId, required String json, dynamic hint}) {
+    return Future.value();
   }
 
   bool cmCanElevate({dynamic hint}) {

@@ -471,6 +471,17 @@ pub struct Connection {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     terminal_user_token: Option<TerminalUserToken>,
     terminal_generic_service: Option<Box<GenericService>>,
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    last_screen_lock_state: Option<back_notification::ScreenLockState>,
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    screen_lock_check_tick: u8,
+    annotation_store: crate::annotation::AnnotationStore,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    annotation_wb_registered: bool,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    host_toolbar_expanded: bool,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    tx_wb_fb: Option<mpsc::UnboundedSender<crate::annotation::WhiteboardFeedback>>,
 }
 
 impl ConnInner {
@@ -670,6 +681,17 @@ impl Connection {
             terminal_generic_service: None,
             conn_audit_primary_auth: ConnAuditPrimaryAuth::None,
             conn_audit_two_factor: ConnAuditTwoFactor::None,
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+            last_screen_lock_state: None,
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+            screen_lock_check_tick: 0,
+            annotation_store: Default::default(),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            annotation_wb_registered: false,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            host_toolbar_expanded: false,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            tx_wb_fb: None,
         };
         let addr = hbb_common::try_into_v4(addr);
         if !conn.on_open(addr).await {
@@ -743,6 +765,16 @@ impl Connection {
             (_tx_clip, rx_clip) = mpsc::unbounded_channel::<i32>();
         }
 
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let mut rx_wb_fb = {
+            let (tx_wb_fb, rx_wb_fb) =
+                mpsc::unbounded_channel::<crate::annotation::WhiteboardFeedback>();
+            conn.tx_wb_fb = Some(tx_wb_fb);
+            rx_wb_fb
+        };
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let (_tx_wb_fb, mut rx_wb_fb) = mpsc::unbounded_channel::<()>();
+
         loop {
             tokio::select! {
                 // biased; // video has higher priority // causing test_delay_timer failed while transferring big file
@@ -757,6 +789,12 @@ impl Connection {
                 _ = login_deadline(conn.authorized, started) => {
                     conn.on_close("Timeout", true).await;
                     break;
+                }
+                Some(fb) = rx_wb_fb.recv() => {
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    conn.handle_whiteboard_feedback(fb).await;
+                    #[cfg(any(target_os = "android", target_os = "ios"))]
+                    let _ = fb;
                 }
                 Some(data) = rx_from_cm.recv() => {
                     match data {
@@ -807,6 +845,9 @@ impl Connection {
                             msg_out.set_misc(misc);
                             conn.send(msg_out).await;
                             conn.chat_unanswered = false;
+                        }
+                        ipc::Data::Annotation(json) => {
+                            conn.handle_cm_annotation(json).await;
                         }
                         ipc::Data::SwitchPermission{name, enabled} => {
                             log::info!("Change permission {} -> {}", name, enabled);
@@ -1217,6 +1258,13 @@ impl Connection {
                     conn.file_remove_log_control.on_timer().drain(..).map(|x| conn.send_to_cm(x)).count();
                     #[cfg(feature = "hwcodec")]
                     conn.update_supported_encoding();
+                    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+                    {
+                        conn.screen_lock_check_tick = conn.screen_lock_check_tick.wrapping_add(1);
+                        if conn.screen_lock_check_tick % 2 == 0 {
+                            conn.sync_screen_lock_state(false).await;
+                        }
+                    }
                 }
                 _ = test_delay_timer.tick() => {
                     if last_recv_time.elapsed() >= SEC30 {
@@ -2291,6 +2339,8 @@ impl Connection {
             if !wait_session_id_confirm {
                 self.try_sub_monitor_services();
             }
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+            self.sync_screen_lock_state(true).await;
         }
         true
     }
@@ -2542,10 +2592,45 @@ impl Connection {
         self.tx_input.send(MessageInput::Key((msg, press))).ok();
     }
 
-    // Auto Login: the password and Return the client would otherwise type itself, typed only if a
-    // check right before finds the logon or lock screen.
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
-    async fn type_auto_login_password(&self, password: String) {
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    fn send_screen_lock_state(s: &Sender, state: back_notification::ScreenLockState) {
+        let mut misc = Misc::new();
+        let mut back_notification = BackNotification::new();
+        back_notification.set_screen_lock_state(state);
+        misc.set_back_notification(back_notification);
+        let mut msg_out = Message::new();
+        msg_out.set_misc(misc);
+        s.send((Instant::now(), Arc::new(msg_out))).ok();
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    async fn sync_screen_lock_state(&mut self, force: bool) {
+        if !self.is_authed_remote_conn() {
+            return;
+        }
+        let locked = tokio::task::spawn_blocking(crate::platform::query_screen_lock_state)
+            .await
+            .unwrap_or(None);
+        let state = match locked {
+            Some(true) => back_notification::ScreenLockState::ScreenLocked,
+            Some(false) => back_notification::ScreenLockState::ScreenUnlocked,
+            None => back_notification::ScreenLockState::ScreenLockUnknown,
+        };
+        if force || self.last_screen_lock_state != Some(state) {
+            self.last_screen_lock_state = Some(state);
+            if let Some(tx) = self.inner.tx.as_ref() {
+                Self::send_screen_lock_state(tx, state);
+            }
+        }
+    }
+
+    // OS Password / Auto Login: wake and type the password + Return only if the host is
+    // at its logon or lock screen, re-checking after wake to avoid leaking into a desktop.
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    async fn type_auto_login_password(&mut self, password: String) {
+        if password.is_empty() {
+            return;
+        }
         // A peer can send this at any rate, hence the throttled logs.
         let at_logon_screen = tokio::task::spawn_blocking(crate::platform::is_logon_screen)
             .await
@@ -2564,17 +2649,74 @@ impl Connection {
                 info,
                 "Auto login dropped, not at the logon or lock screen"
             );
+            self.sync_screen_lock_state(true).await;
             return;
         }
-        let mut key_event = KeyEvent::new();
-        key_event.mode = KeyboardMode::Legacy.into();
-        key_event.press = true;
-        key_event.set_seq(password);
-        self.input_key(key_event.clone(), false);
-        key_event.set_control_key(ControlKey::Return);
-        CLICK_TIME.store(get_time(), Ordering::SeqCst);
-        MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
-        self.input_key(key_event, true);
+        let tx_input = self.tx_input.clone();
+        let tx_conn = self.inner.tx.clone();
+        let conn_id = self.inner.id();
+        let username = self.lr.my_name.clone();
+        let argb = self.peer_argb;
+        tokio::spawn(async move {
+            use crate::common::input::{MOUSE_BUTTON_LEFT, MOUSE_TYPE_DOWN, MOUSE_TYPE_UP};
+
+            let send_wake_mouse = |mask: i32, x: i32, y: i32| {
+                let mut msg = MouseEvent::new();
+                msg.mask = mask;
+                msg.x = x;
+                msg.y = y;
+                tx_input
+                    .send(MessageInput::Mouse(InputMouse {
+                        msg,
+                        conn_id,
+                        username: username.clone(),
+                        argb,
+                        simulate: true,
+                        show_cursor: false,
+                    }))
+                    .ok();
+            };
+            let left_down = MOUSE_BUTTON_LEFT << 3 | MOUSE_TYPE_DOWN;
+            let left_up = MOUSE_BUTTON_LEFT << 3 | MOUSE_TYPE_UP;
+            send_wake_mouse(left_up, 0, 0);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            send_wake_mouse(0, 0, 0);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            send_wake_mouse(0, 3, 3);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            send_wake_mouse(left_down, 0, 0);
+            send_wake_mouse(left_up, 0, 0);
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+
+            let still_at_logon = tokio::task::spawn_blocking(crate::platform::is_logon_screen)
+                .await
+                .unwrap_or(false);
+            if !still_at_logon {
+                hbb_common::throttled_log!(
+                    Duration::from_secs(60),
+                    info,
+                    "Auto login dropped after wake, screen already unlocked"
+                );
+                if let Some(tx) = tx_conn.as_ref() {
+                    Self::send_screen_lock_state(
+                        tx,
+                        back_notification::ScreenLockState::ScreenUnlocked,
+                    );
+                }
+                return;
+            }
+            let mut key_event = KeyEvent::new();
+            key_event.mode = KeyboardMode::Legacy.into();
+            key_event.press = true;
+            key_event.set_seq(password);
+            tx_input
+                .send(MessageInput::Key((key_event.clone(), false)))
+                .ok();
+            key_event.set_control_key(ControlKey::Return);
+            CLICK_TIME.store(get_time(), Ordering::SeqCst);
+            MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
+            tx_input.send(MessageInput::Key((key_event, true))).ok();
+        });
     }
 
     fn verify_h1(&self, h1: &[u8]) -> bool {
@@ -3459,7 +3601,7 @@ impl Connection {
                     }
                     self.update_auto_disconnect_timer();
                 }
-                #[cfg(any(target_os = "windows", target_os = "macos"))]
+                #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
                 Some(message::Union::OsLogin(login)) => {
                     if self.peer_keyboard_enabled() {
                         self.type_auto_login_password(login.password).await;
@@ -4040,6 +4182,12 @@ impl Connection {
                         self.send_to_cm(ipc::Data::ChatMessage { text: c.text });
                         self.chat_unanswered = true;
                         self.update_auto_disconnect_timer();
+                    }
+                    Some(misc::Union::Annotation(a)) => {
+                        if self.authed_conn_type() == Some(AuthConnType::Remote) {
+                            self.handle_remote_annotation(a).await;
+                            self.update_auto_disconnect_timer();
+                        }
                     }
                     Some(misc::Union::Option(o)) => {
                         if self.authed_conn_type() == Some(AuthConnType::Remote) {
@@ -5283,6 +5431,192 @@ impl Connection {
         }
     }
 
+    async fn send_annotation_to_peer(&mut self, cmd: &crate::annotation::AnnotationCommand) {
+        let mut misc = Misc::new();
+        misc.set_annotation(cmd.to_proto());
+        let mut msg_out = Message::new();
+        msg_out.set_misc(misc);
+        self.send(msg_out).await;
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn ensure_annotation_whiteboard(&mut self) -> bool {
+        use crate::whiteboard;
+        if let Err(reason) = whiteboard::is_whiteboard_supported() {
+            hbb_common::throttled_log!(
+                Duration::from_secs(60),
+                warn,
+                "Annotation overlay unavailable: {}",
+                reason
+            );
+            return false;
+        }
+        if !self.annotation_wb_registered {
+            whiteboard::register_whiteboard(whiteboard::get_key_annotation(self.inner.id));
+            if let Some(tx) = self.tx_wb_fb.as_ref() {
+                whiteboard::register_annotation_feedback(self.inner.id, tx.clone());
+            }
+            self.annotation_wb_registered = true;
+        }
+        true
+    }
+
+    async fn handle_remote_annotation(&mut self, proto_msg: AnnotationMessage) {
+        use crate::annotation::{AnnotationAction, AnnotationCommand, AnnotationRole};
+        let mut cmd = AnnotationCommand::from_proto(&proto_msg);
+        cmd.role = AnnotationRole::Controller;
+        if let Some(shape) = cmd.shape.as_mut() {
+            shape.role = AnnotationRole::Controller;
+            if shape.author_label.trim().is_empty() {
+                shape.author_label = AnnotationRole::Controller.default_label().to_string();
+            }
+        }
+        for shape in &mut cmd.shapes {
+            shape.role = AnnotationRole::Controller;
+        }
+        self.annotation_store.apply(&cmd);
+
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            use crate::whiteboard;
+            if self.ensure_annotation_whiteboard() {
+                let key = whiteboard::get_key_annotation(self.inner.id);
+                whiteboard::update_whiteboard(key.clone(), whiteboard::CustomEvent::Annotation(cmd.clone()));
+                match cmd.action {
+                    AnnotationAction::SetActive => {
+                        let visible = cmd.active
+                            || self.host_toolbar_expanded
+                            || !self.annotation_store.shapes.is_empty();
+                        whiteboard::update_whiteboard(
+                            key,
+                            whiteboard::CustomEvent::HostToolbar {
+                                visible,
+                                expanded: self.host_toolbar_expanded,
+                                has_remote_activity: cmd.active,
+                            },
+                        );
+                        self.send_to_cm(ipc::Data::AnnotationHostToolbarState {
+                            visible,
+                            expanded: self.host_toolbar_expanded,
+                        });
+                    }
+                    AnnotationAction::Upsert => {
+                        whiteboard::update_whiteboard(
+                            key,
+                            whiteboard::CustomEvent::HostToolbar {
+                                visible: true,
+                                expanded: self.host_toolbar_expanded,
+                                has_remote_activity: !self.host_toolbar_expanded,
+                            },
+                        );
+                        self.send_to_cm(ipc::Data::AnnotationHostToolbarState {
+                            visible: true,
+                            expanded: self.host_toolbar_expanded,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    async fn handle_cm_annotation(&mut self, json: String) {
+        use crate::annotation::{AnnotationAction, AnnotationCommand, AnnotationRole};
+        if json == "{\"action\":\"cancel_text_pin\"}" {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if self.annotation_wb_registered {
+                use crate::whiteboard;
+                whiteboard::update_whiteboard(
+                    whiteboard::get_key_annotation(self.inner.id),
+                    whiteboard::CustomEvent::ClearTextPin,
+                );
+            }
+            return;
+        }
+        let Ok(mut cmd) = AnnotationCommand::from_json(&json) else {
+            log::warn!("Invalid CM annotation json");
+            return;
+        };
+        cmd.role = AnnotationRole::Controlled;
+        if let Some(shape) = cmd.shape.as_mut() {
+            shape.role = AnnotationRole::Controlled;
+            if shape.author_label.trim().is_empty() {
+                shape.author_label = AnnotationRole::Controlled.default_label().to_string();
+            }
+        }
+
+        if matches!(cmd.action, AnnotationAction::SetActive) {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                use crate::whiteboard;
+                if self.ensure_annotation_whiteboard() {
+                    self.host_toolbar_expanded = cmd.active;
+                    let key = whiteboard::get_key_annotation(self.inner.id);
+                    whiteboard::update_whiteboard(
+                        key,
+                        whiteboard::CustomEvent::HostToolbar {
+                            visible: true,
+                            expanded: self.host_toolbar_expanded,
+                            has_remote_activity: false,
+                        },
+                    );
+                    self.send_to_cm(ipc::Data::AnnotationHostToolbarState {
+                        visible: true,
+                        expanded: self.host_toolbar_expanded,
+                    });
+                }
+            }
+            self.send_annotation_to_peer(&cmd).await;
+            return;
+        }
+
+        self.annotation_store.apply(&cmd);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if self.ensure_annotation_whiteboard() {
+            use crate::whiteboard;
+            whiteboard::update_whiteboard(
+                whiteboard::get_key_annotation(self.inner.id),
+                whiteboard::CustomEvent::Annotation(cmd.clone()),
+            );
+        }
+        self.send_annotation_to_peer(&cmd).await;
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    async fn handle_whiteboard_feedback(&mut self, fb: crate::annotation::WhiteboardFeedback) {
+        use crate::annotation::{AnnotationRole, WhiteboardFeedback};
+        match fb {
+            WhiteboardFeedback::HostCommand(mut cmd) => {
+                cmd.role = AnnotationRole::Controlled;
+                if let Some(shape) = cmd.shape.as_mut() {
+                    shape.role = AnnotationRole::Controlled;
+                }
+                self.annotation_store.apply(&cmd);
+                self.send_annotation_to_peer(&cmd).await;
+            }
+            WhiteboardFeedback::RequestHostText {
+                display,
+                x,
+                y,
+                color,
+            } => {
+                self.send_to_cm(ipc::Data::AnnotationHostTextRequest {
+                    display,
+                    x,
+                    y,
+                    color,
+                });
+            }
+            WhiteboardFeedback::ToolbarExpanded(expanded) => {
+                self.host_toolbar_expanded = expanded;
+                self.send_to_cm(ipc::Data::AnnotationHostToolbarState {
+                    visible: true,
+                    expanded,
+                });
+            }
+        }
+    }
+
     // Return while pending instead of awaiting here: the connection must keep
     // processing remote input and video while its timer polls for completion.
     #[cfg(windows)]
@@ -6416,6 +6750,7 @@ impl Connection {
             Some(misc::Union::MessageQuery(_)) => "misc.message_query",
             Some(misc::Union::FollowCurrentDisplay(_)) => "misc.follow_current_display",
             Some(misc::Union::SwitchSidesRequest(_)) => "misc.switch_sides_request",
+            Some(misc::Union::Annotation(_)) => "misc.annotation",
             Some(_) => "misc.other",
             None => "misc.empty",
         }
@@ -7306,6 +7641,8 @@ mod raii {
             {
                 use crate::whiteboard;
                 whiteboard::unregister_whiteboard(whiteboard::get_key_cursor(self.0));
+                whiteboard::unregister_whiteboard(whiteboard::get_key_annotation(self.0));
+                whiteboard::unregister_annotation_feedback(self.0);
             }
         }
     }

@@ -237,10 +237,21 @@ pub fn is_active_and_seat0(sid: &str) -> bool {
 
 // Check both "Lock" and "Switch user"
 pub fn is_session_locked(sid: &str) -> bool {
-    if let Ok(output) = run_loginctl(Some(vec!["show-session", sid, "--property=LockedHint"])) {
-        String::from_utf8_lossy(&output.stdout).contains("LockedHint=yes")
+    query_session_locked(sid) == Some(true)
+}
+
+pub fn query_session_locked(sid: &str) -> Option<bool> {
+    let output = run_loginctl(Some(vec!["show-session", sid, "--property=LockedHint"])).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if stdout.contains("LockedHint=yes") {
+        Some(true)
+    } else if stdout.contains("LockedHint=no") {
+        Some(false)
     } else {
-        false
+        None
     }
 }
 

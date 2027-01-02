@@ -247,6 +247,18 @@ pub trait InvokeUiCM: Send + Clone + 'static + Sized {
     fn update_voice_call_state(&self, client: &Client);
 
     fn file_transfer_log(&self, action: &str, log: &str);
+
+    fn on_annotation_host_text_request(
+        &self,
+        _id: i32,
+        _display: i32,
+        _x: f32,
+        _y: f32,
+        _color: u32,
+    ) {
+    }
+
+    fn on_annotation_host_toolbar_state(&self, _id: i32, _visible: bool, _expanded: bool) {}
 }
 
 impl<T: InvokeUiCM> Deref for ConnectionManager<T> {
@@ -554,6 +566,15 @@ pub fn send_chat(id: i32, text: String) {
 
 #[inline]
 #[cfg(not(any(target_os = "ios")))]
+pub fn send_annotation(id: i32, json: String) {
+    let clients = CLIENTS.read().unwrap();
+    if let Some(client) = clients.get(&id) {
+        allow_err!(client.tx.send(Data::Annotation(json)));
+    }
+}
+
+#[inline]
+#[cfg(not(any(target_os = "ios")))]
 pub fn switch_permission(id: i32, name: String, enabled: bool) {
     #[cfg(target_os = "android")]
     let is_keyboard_permission = name == "keyboard";
@@ -737,6 +758,27 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                 }
                                 Data::ChatMessage { text } => {
                                     self.cm.new_message(self.conn_id, text);
+                                }
+                                Data::AnnotationHostTextRequest {
+                                    display,
+                                    x,
+                                    y,
+                                    color,
+                                } => {
+                                    self.cm.ui_handler.on_annotation_host_text_request(
+                                        self.conn_id,
+                                        display,
+                                        x,
+                                        y,
+                                        color,
+                                    );
+                                }
+                                Data::AnnotationHostToolbarState { visible, expanded } => {
+                                    self.cm.ui_handler.on_annotation_host_toolbar_state(
+                                        self.conn_id,
+                                        visible,
+                                        expanded,
+                                    );
                                 }
                                 Data::SwitchPermission { name, enabled } => {
                                     // Keep this branch scoped to privacy mode rollback.

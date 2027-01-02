@@ -1324,6 +1324,14 @@ pub fn is_logon_screen() -> bool {
         || is_session_locked_flag(session_id) == Some(true)
 }
 
+pub fn query_screen_lock_state() -> Option<bool> {
+    let session_id = get_current_process_session_id()?;
+    if is_session_prelogin(session_id) == Some(true) {
+        return Some(true);
+    }
+    is_session_locked_flag(session_id)
+}
+
 fn is_session_prelogin(session_id: u32) -> Option<bool> {
     extern "C" {
         fn get_session_user_info(path: *mut u16, n: u32, session_id: u32) -> u32;
