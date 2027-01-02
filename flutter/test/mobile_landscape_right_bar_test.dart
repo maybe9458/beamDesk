@@ -115,10 +115,6 @@ void main() {
                 Icons.draw_rounded,
                 key: Key('mobile-toolbar-annotate-btn'),
               ),
-              bottomMouseButton: const Icon(
-                Icons.mouse,
-                key: Key('mobile-right-bar-mouse-btn'),
-              ),
               voiceInputButton: const Icon(
                 Icons.mic_rounded,
                 key: Key('mobile-right-bar-voice-btn'),
@@ -132,12 +128,10 @@ void main() {
     final cardFinder = find.byKey(const Key('mobile-right-bar-quality-card'));
     final rightClickFinder = find.byType(MobileBarRightClickButton);
     final annotateFinder = find.byKey(const Key('mobile-toolbar-annotate-btn'));
-    final mouseFinder = find.byKey(const Key('mobile-right-bar-mouse-btn'));
     final voiceFinder = find.byKey(const Key('mobile-right-bar-voice-btn'));
     expect(cardFinder, findsOneWidget);
     expect(rightClickFinder, findsOneWidget);
     expect(annotateFinder, findsOneWidget);
-    expect(mouseFinder, findsOneWidget);
     expect(voiceFinder, findsOneWidget);
     expect(find.text('18ms'), findsOneWidget);
     expect(find.text('60fps'), findsOneWidget);
@@ -146,11 +140,10 @@ void main() {
     final cardRect = tester.getRect(cardFinder);
     final rightClickRect = tester.getRect(rightClickFinder);
     final annotateRect = tester.getRect(annotateFinder);
-    final mouseRect = tester.getRect(mouseFinder);
     final voiceRect = tester.getRect(voiceFinder);
     expect(cardRect.bottom, lessThan(rightClickRect.top));
     expect(rightClickRect.bottom, lessThan(annotateRect.top));
-    expect(mouseRect.bottom, lessThan(voiceRect.top));
+    expect(annotateRect.bottom, lessThan(voiceRect.top));
 
     await tester.tap(cardFinder);
     await tester.pump();
@@ -265,5 +258,55 @@ void main() {
     await tester.pump();
     expect(imePickerCount, 1);
     expect(closeCount, 1);
+  });
+
+  testWidgets(
+      'MobileVoiceInputCapsule switches to two-row compact layout in portrait width without overflow',
+      (tester) async {
+    final textController = TextEditingController();
+    final focusNode = FocusNode();
+    addTearDown(() {
+      textController.dispose();
+      focusNode.dispose();
+    });
+
+    final sent = <(String, bool)>[];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Align(
+          alignment: Alignment.bottomCenter,
+          child: SizedBox(
+            width: 360,
+            child: MobileVoiceInputCapsule(
+              controller: textController,
+              focusNode: focusNode,
+              onSend: (text, {required bool sendEnter}) =>
+                  sent.add((text, sendEnter)),
+              onSwitchIme: () {},
+              onClose: () {},
+            ),
+          ),
+        ),
+      ),
+    ));
+
+    await tester.enterText(
+        find.byKey(const Key('voice-capsule-text-field')), '竖屏语音测试');
+    await tester.pump();
+
+    final textFieldRect =
+        tester.getRect(find.byKey(const Key('voice-capsule-text-field')));
+    final imeBtnRect =
+        tester.getRect(find.byKey(const Key('voice-capsule-ime-btn')));
+    final sendEnterRect =
+        tester.getRect(find.byKey(const Key('voice-capsule-send-enter-btn')));
+
+    expect(imeBtnRect.top, greaterThanOrEqualTo(textFieldRect.bottom));
+    expect(sendEnterRect.top, greaterThanOrEqualTo(textFieldRect.bottom));
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byKey(const Key('voice-capsule-send-enter-btn')));
+    await tester.pump();
+    expect(sent, [('竖屏语音测试', true)]);
   });
 }

@@ -18,7 +18,6 @@ class MobileLandscapeRightBar extends StatelessWidget {
   final VoidCallback onToggleExpanded;
   final Widget? rightClickButton;
   final Widget? annotateButton;
-  final Widget? bottomMouseButton;
   final Widget? voiceInputButton;
 
   const MobileLandscapeRightBar({
@@ -28,7 +27,6 @@ class MobileLandscapeRightBar extends StatelessWidget {
     required this.onToggleExpanded,
     this.rightClickButton,
     this.annotateButton,
-    this.bottomMouseButton,
     this.voiceInputButton,
   });
 
@@ -112,35 +110,29 @@ class MobileLandscapeRightBar extends StatelessWidget {
                         ],
                       ],
                     ),
-                    if (bottomMouseButton != null || voiceInputButton != null)
+                    if (voiceInputButton != null)
                       Padding(
                         padding: const EdgeInsets.only(top: 8, bottom: 8),
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            if (bottomMouseButton != null) bottomMouseButton!,
-                            if (bottomMouseButton != null &&
-                                voiceInputButton != null)
-                              const SizedBox(height: 6),
-                            if (voiceInputButton != null) ...[
-                              voiceInputButton!,
-                              Padding(
-                                padding: const EdgeInsets.only(
-                                    top: 1, left: 4, right: 4),
-                                child: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: Text(
-                                    '语音',
-                                    style: TextStyle(
-                                      color: Colors.white.withOpacity(0.92),
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                    maxLines: 1,
+                            voiceInputButton!,
+                            Padding(
+                              padding: const EdgeInsets.only(
+                                  top: 1, left: 4, right: 4),
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  '语音',
+                                  style: TextStyle(
+                                    color: Colors.white.withOpacity(0.92),
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w600,
                                   ),
+                                  maxLines: 1,
                                 ),
                               ),
-                            ],
+                            ),
                           ],
                         ),
                       )

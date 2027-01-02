@@ -796,7 +796,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   Widget _bottomWidget(bool isLandscape) => _showGestureHelp
       ? getGestureHelp()
-      : (!isLandscape && _showBar && gFFI.ffiModel.pi.displays.isNotEmpty
+      : (!isLandscape &&
+              _showBar &&
+              !_showVoiceCapsule &&
+              gFFI.ffiModel.pi.displays.isNotEmpty
           ? getBottomAppBar()
           : Offstage());
 
@@ -806,7 +809,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         MediaQuery.of(context).orientation == Orientation.landscape;
     final keyboardIsVisible =
         keyboardVisibilityController.isVisible && _showEdit;
-    final showVoiceCapsule = isLandscape && _showVoiceCapsule;
+    final showVoiceCapsule = !isWebDesktop && _showVoiceCapsule;
     final showLandscapeKb = isLandscape &&
         _showLandscapeKeyboard &&
         !keyboardIsVisible &&
@@ -900,15 +903,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                       if (mounted &&
                                           orientation !=
                                               Orientation.landscape &&
-                                          (_showLandscapeKeyboard ||
-                                              _showVoiceCapsule)) {
-                                        if (_showVoiceCapsule) {
-                                          _closeVoiceCapsule();
-                                        }
-                                        if (_showLandscapeKeyboard) {
-                                          setState(() =>
-                                              _showLandscapeKeyboard = false);
-                                        }
+                                          _showLandscapeKeyboard) {
+                                        setState(() =>
+                                            _showLandscapeKeyboard = false);
                                       }
                                       gFFI.canvasModel.updateViewStyle();
                                     });
@@ -1006,12 +1003,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                             : null,
                         annotateButton: (!isWeb && !isWebDesktop)
                             ? _buildAnnotateButton(bordered: true)
-                            : null,
-                        bottomMouseButton: (!isWebDesktop &&
-                                !ffiModel.viewOnly &&
-                                ffiModel.keyboard &&
-                                !ffiModel.isPeerAndroid)
-                            ? _buildRightBarMouseButton(ffiModel)
                             : null,
                         voiceInputButton: (isAndroid &&
                                 !isWebDesktop &&
@@ -1183,35 +1174,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildRightBarMouseButton(FfiModel ffiModel) {
-    return SizedBox(
-      width: 44,
-      height: 44,
-      child: Center(
-        child: Container(
-          width: 36,
-          height: 36,
-          decoration: BoxDecoration(
-            color: Colors.white.withOpacity(0.18),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: Colors.white.withOpacity(0.8),
-              width: 1.4,
-            ),
-          ),
-          child: IconButton(
-            padding: EdgeInsets.zero,
-            color: Colors.white,
-            iconSize: 21,
-            icon: Icon(ffiModel.touchMode ? Icons.touch_app : Icons.mouse),
-            onPressed: () =>
-                setState(() => _showGestureHelp = !_showGestureHelp),
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _buildRightBarVoiceButton() {
     return SizedBox(
       width: 44,
@@ -1313,8 +1275,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     });
   }
 
+  Widget _buildPortraitVoiceButton() {
+    return IconButton(
+      key: const Key('mobile-bottom-bar-voice-btn'),
+      tooltip: '语音',
+      color: Colors.white,
+      icon: const Icon(Icons.mic_rounded),
+      onPressed: _openVoiceCapsule,
+    );
+  }
+
   List<Widget> _buildBarActionButtons(FfiModel ffiModel,
-      {bool includeRightClick = false, bool includeAnnotate = false}) {
+      {bool includeRightClick = false,
+      bool includeAnnotate = false,
+      bool includeVoiceInput = false}) {
     return <Widget>[
           IconButton(
             color: Colors.white,
@@ -1385,6 +1359,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         color: Colors.white,
                         icon: Icon(Icons.keyboard),
                         onPressed: openKeyboard),
+                    if (includeVoiceInput && isAndroid)
+                      _buildPortraitVoiceButton(),
                     IconButton(
                       color: Colors.white,
                       icon: const Icon(Icons.build),
@@ -1397,6 +1373,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         color: Colors.white,
                         icon: Icon(Icons.keyboard),
                         onPressed: openKeyboard),
+                    if (includeVoiceInput && isAndroid)
+                      _buildPortraitVoiceButton(),
                     IconButton(
                       color: Colors.white,
                       icon: Icon(gFFI.ffiModel.touchMode
@@ -1500,7 +1478,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 scrollDirection: Axis.horizontal,
                 child: Row(
                     children: _buildBarActionButtons(ffiModel,
-                        includeRightClick: true, includeAnnotate: true)),
+                        includeRightClick: true,
+                        includeAnnotate: true,
+                        includeVoiceInput: true)),
               ),
             ),
             Obx(() => IconButton(
